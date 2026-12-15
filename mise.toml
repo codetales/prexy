@@ -1,2 +1,14 @@
 [tools]
 go = "1.27.5"
+
+[tasks.build]
+description = "Build prexy for this machine"
+run = "go build -o bin/prexy ./cmd/prexy"
+
+[tasks.build-macos]
+description = "Build prexy for Apple silicon Macs"
+run = "GOOS=darwin GOARCH=arm64 go build -o bin/prexy-darwin-arm64 ./cmd/prexy"
+
+[tasks.test]
+description = "Run unit and integration tests (integration needs the rex binary)"
+run = "go test -race ./..."
