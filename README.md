@@ -74,13 +74,13 @@ either at an `endpoint` or through a `command`.
 # server then needs no network listener at all, only its Unix socket.
 [[upstream]]
 name = "Boxy"                          # shown in logs and refusals
-listen = "127.0.0.1:47311"             # loopback only
+listen = "~/.prexy/boxy.sock"          # a Unix socket, or a loopback address
 command = ["sbx", "exec", "boxy", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
 permissions = ["session.select"]       # empty or missing: deny everything
 
 [[upstream]]
 name = "Devbox"
-listen = "127.0.0.1:47312"
+listen = "127.0.0.1:47312"             # loopback TCP works too
 command = ["ssh", "devbox", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
 
 # Or an address: http://host:port, https://host:port or unix:///path.
@@ -89,6 +89,23 @@ name = "Lab"
 listen = "127.0.0.1:47313"
 endpoint = "http://lab.local:7297"
 ```
+
+### Listeners
+
+`listen` is where Rex.app connects. It takes one of two forms:
+
+- **A Unix socket path** (`~/.prexy/boxy.sock`, `/abs/path` or
+  `unix:///abs/path`). Rex.app takes the socket's absolute path as the host
+  endpoint. prexy creates the directory as `0700` and the socket as `0600`, so
+  only your user can connect. Prefer this: no port is open at all.
+  - A socket left behind by a crash is replaced.
+  - A socket that still answers means another prexy is running, and prexy
+    stops with an error.
+  - The socket is removed when prexy exits. Rex.app checks that the path
+    exists when you add the host, so start prexy first.
+- **A loopback address** (`127.0.0.1:47311`). Any local process can connect.
+  prexy refuses requests with a non-loopback `Host` header (DNS rebinding) and
+  browser requests that carry an `Origin`.
 
 ### Command upstreams
 
@@ -119,16 +136,39 @@ endpoint = "http://lab.local:7297"
   publishing its port. Otherwise anything that can reach that port bypasses
   prexy, and gets full access.
 
-Run it:
+## Run
+
+### As a macOS service (recommended)
 
 ```sh
-prexy --config ~/.config/prexy/config.toml     # -v for debug logs
+prexy setup     # install the LaunchAgent and start it; again after moving the binary or config
+prexy status    # running (pid …), and where the log is
+prexy stop      # stop it until `prexy start` or the next login
+prexy start     # start it again
+```
+
+- **What `setup` installs:** `~/Library/LaunchAgents/local.prexy.plist`. It
+  runs `prexy run --config <absolute path>` at login, logs to
+  `~/Library/Logs/prexy.log`, and restarts prexy if it crashes.
+- **`--config`:** `setup` takes `--config PATH`, checks that the
+  configuration is valid, and prints the endpoint to give Rex.app for each
+  host.
+- **PATH:** `setup` records your current `PATH` in the LaunchAgent, because
+  launchd starts programs with a minimal one. That lets `command` upstreams
+  find `sbx` or `ssh`. Run `prexy setup` again if those move.
+- **Uninstalling:** run `prexy stop`, then delete the plist.
+
+### In the foreground
+
+```sh
+prexy run --config ~/.config/prexy/config.toml     # -v for debug logs
 ```
 
 ## Point Rex.app at prexy
 
-1. Add a host for each upstream whose endpoint is prexy's listener, for example
-   `rex hosts add Boxy http://127.0.0.1:47311`. Remove any host entries that
+1. Add a host for each upstream whose endpoint is prexy's listener: the
+   socket's absolute path (e.g. `/Users/me/.prexy/boxy.sock`) or
+   `http://127.0.0.1:47311`. `prexy setup` prints them. Remove any host entries that
    reach those servers directly.
 2. Turn on Rex.app's Remote Control (Settings → Server → Client Info). This
    switch is global: from then on prexy is the only thing standing between an
