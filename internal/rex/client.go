@@ -1,0 +1,195 @@
+package rex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+
+	"github.com/coder/websocket"
+)
+
+// Error is a Rex error object.
+type Error struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Status  int    `json:"status,omitempty"`
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
+
+// Message is a control message in either direction. Only the fields prexy uses
+// are named; the relay keeps unknown fields by working on raw JSON instead.
+type Message struct {
+	Type    string          `json:"type"`
+	ID      string          `json:"id,omitempty"`
+	Seq     *int64          `json:"seq,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Error   *Error          `json:"error,omitempty"`
+}
+
+// Event is the payload of an event message.
+type Event struct {
+	Type    string          `json:"type"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+// Welcome holds the welcome fields prexy reads.
+type Welcome struct {
+	Type        string `json:"type"`
+	Protocol    string `json:"protocol"`
+	APIRevision int    `json:"api_revision"`
+	Client      *struct {
+		ID             string `json:"id"`
+		ReconnectToken string `json:"reconnect_token"`
+		Resumed        bool   `json:"resumed"`
+	} `json:"client"`
+}
+
+// ClientInfo describes a connecting program in a hello.
+type ClientInfo struct {
+	Kind     string `json:"kind,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Version  string `json:"version,omitempty"`
+}
+
+// Hello is the first message a client sends.
+type Hello struct {
+	Type           string      `json:"type"`
+	APIRevision    int         `json:"api_revision"`
+	APIMinRevision int         `json:"api_min_revision,omitempty"`
+	ReconnectToken string      `json:"reconnect_token,omitempty"`
+	Client         *ClientInfo `json:"client,omitempty"`
+}
+
+// Client is a minimal control-connection client: it sends requests, matches
+// responses by id, and delivers events on a channel.
+type Client struct {
+	Conn    *websocket.Conn
+	Welcome Welcome
+	Events  chan Message
+
+	mu      sync.Mutex
+	next    int
+	pending map[string]chan Message
+	done    chan struct{}
+	err     error
+}
+
+// Handshake sends hello on an open control connection, reads the welcome and
+// starts the reader. Events beyond the channel's buffer block the reader.
+func Handshake(ctx context.Context, conn *websocket.Conn, hello Hello) (*Client, error) {
+	hello.Type = "hello"
+	b, _ := json.Marshal(hello)
+	if err := conn.Write(ctx, websocket.MessageText, b); err != nil {
+		return nil, err
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{Conn: conn, Events: make(chan Message, 256), pending: map[string]chan Message{}, done: make(chan struct{})}
+	if err := json.Unmarshal(data, &c.Welcome); err != nil {
+		return nil, err
+	}
+	if c.Welcome.Type != "welcome" || c.Welcome.Protocol != ControlSubprotocol {
+		return nil, fmt.Errorf("unexpected first message %q", data)
+	}
+	go c.read()
+	return c, nil
+}
+
+func (c *Client) read() {
+	defer close(c.done)
+	defer close(c.Events)
+	for {
+		_, data, err := c.Conn.Read(context.Background())
+		if err != nil {
+			c.mu.Lock()
+			c.err = err
+			for id, ch := range c.pending {
+				close(ch)
+				delete(c.pending, id)
+			}
+			c.mu.Unlock()
+			return
+		}
+		var m Message
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		switch m.Type {
+		case "response":
+			c.mu.Lock()
+			ch := c.pending[m.ID]
+			delete(c.pending, m.ID)
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- m
+			}
+		case "event":
+			c.Events <- m
+		}
+	}
+}
+
+// Done is closed when the connection's reader stops.
+func (c *Client) Done() <-chan struct{} { return c.done }
+
+// Call sends a request and waits for its response. A Rex error is returned as *Error.
+func (c *Client) Call(ctx context.Context, method string, payload any) (json.RawMessage, error) {
+	m, err := c.CallMessage(ctx, method, payload)
+	if err != nil {
+		return nil, err
+	}
+	if m.Error != nil {
+		return nil, m.Error
+	}
+	return m.Payload, nil
+}
+
+// CallMessage is Call returning the whole response message.
+func (c *Client) CallMessage(ctx context.Context, method string, payload any) (Message, error) {
+	ch := make(chan Message, 1)
+	c.mu.Lock()
+	if c.err != nil {
+		err := c.err
+		c.mu.Unlock()
+		return Message{}, err
+	}
+	c.next++
+	id := strconv.Itoa(c.next)
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	req := map[string]any{"type": "request", "id": id, "method": method}
+	if payload != nil {
+		req["payload"] = payload
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return Message{}, err
+	}
+	if err := c.Conn.Write(ctx, websocket.MessageText, b); err != nil {
+		return Message{}, err
+	}
+	select {
+	case m, ok := <-ch:
+		if !ok {
+			return Message{}, errors.New("connection closed")
+		}
+		return m, nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return Message{}, ctx.Err()
+	}
+}
+
+// Close ends the connection with a normal close frame.
+func (c *Client) Close() error { return c.Conn.Close(websocket.StatusNormalClosure, "") }
