@@ -39,7 +39,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) *Proxy {
 	var cfgs []*config.Upstream
 	for i := range cfg.Upstreams {
 		u := &cfg.Upstreams[i]
-		ep, _ := config.ParseEndpoint(u.Endpoint) // validated by config.Load
+		ep, _ := u.Target() // validated by config.Load
 		servers[u.Name] = rex.NewServer(ep)
 		cfgs = append(cfgs, u)
 	}
@@ -79,7 +79,7 @@ func (p *Proxy) Run(ctx context.Context) error {
 		}
 		s := &http.Server{Handler: u, ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, s)
-		p.log.Info("listening", "upstream", u.cfg.Name, "listen", ln.Addr().String(), "endpoint", u.cfg.Endpoint, "permissions", u.cfg.Permissions)
+		p.log.Info("listening", "upstream", u.cfg.Name, "listen", ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.cfg.Command, "permissions", u.cfg.Permissions)
 		go func() { errc <- s.Serve(ln) }()
 	}
 	select {

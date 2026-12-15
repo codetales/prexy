@@ -243,14 +243,19 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
-func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]string) *world {
+func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]string, viaCommand bool) *world {
 	t.Helper()
 	w := &world{ups: servers, proxy: map[string]*rex.Server{}, urls: map[string]string{}, app: map[string]*rex.Client{}, rec: map[string]*recorder{}, logs: &logBuffer{}}
 	cfg := &config.Config{}
 	port := 1
 	for name, s := range servers {
 		port++
-		cfg.Upstreams = append(cfg.Upstreams, config.Upstream{Name: name, Listen: fmt.Sprintf("127.0.0.1:%d", port), Endpoint: "unix://" + s.sock, Permissions: perms[name]})
+		up := config.Upstream{Name: name, Listen: fmt.Sprintf("127.0.0.1:%d", port), Endpoint: "unix://" + s.sock, Permissions: perms[name]}
+		if viaCommand {
+			// Like `sbx exec box socat ...` or `ssh host socat ...`, minus the hop.
+			up.Endpoint, up.Command = "", []string{"socat", "STDIO", "UNIX-CONNECT:" + s.sock}
+		}
+		cfg.Upstreams = append(cfg.Upstreams, up)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
@@ -363,17 +368,28 @@ end }
 `
 
 // setup starts hosts a (session.select permitted) and b (nothing permitted).
-func setup(t *testing.T) (w *world, sessB string, a, b *rexServer) {
+func setup(t *testing.T, viaCommand bool) (w *world, sessB string, a, b *rexServer) {
 	t.Helper()
 	b = startRex(t, "b", "")
 	sessB, _, _ = newSession(t, agent(t, b), "b-work")
 	a = startRex(t, "a", fmt.Sprintf(initLuaA, sessB))
-	w = newWorld(t, map[string]*rexServer{"a": a, "b": b}, map[string][]string{"a": {"session.select"}})
+	w = newWorld(t, map[string]*rexServer{"a": a, "b": b}, map[string][]string{"a": {"session.select"}}, viaCommand)
 	return w, sessB, a, b
 }
 
-func TestIntegration(t *testing.T) {
-	w, sessB, a, b := setup(t)
+func TestIntegration(t *testing.T) { runIntegration(t, false) }
+
+// TestIntegrationCommand runs the same suite with every upstream connection
+// carried by a command's stdin and stdout.
+func TestIntegrationCommand(t *testing.T) {
+	if _, err := exec.LookPath("socat"); err != nil {
+		t.Skip("socat not found")
+	}
+	runIntegration(t, true)
+}
+
+func runIntegration(t *testing.T, viaCommand bool) {
+	w, sessB, a, b := setup(t, viaCommand)
 	agentA, agentB := agent(t, a), agent(t, b)
 	appA, appB := w.app["a"].Welcome.Client.ID, w.app["b"].Welcome.Client.ID
 	sessA, winA, blockA := newSession(t, agentA, "a-work")
@@ -608,4 +624,25 @@ func decodeTicket(s string) ([]byte, error) {
 		return nil, fmt.Errorf("bad ticket %q", s)
 	}
 	return b, nil
+}
+
+// A command that fails leaves the client with an HTTP error, and prexy logs
+// the command's stderr.
+func TestCommandFailure(t *testing.T) {
+	cfg := &config.Config{Upstreams: []config.Upstream{{
+		Name: "broken", Listen: "127.0.0.1:2",
+		Command: []string{"sh", "-c", "echo 'sbx: sandbox boxy is not running' >&2; exit 3"},
+	}}}
+	logs := &logBuffer{}
+	p := proxy.New(cfg, slog.New(slog.NewTextHandler(logs, nil)), "test")
+	hs := httptest.NewServer(p.Handler("broken"))
+	defer hs.Close()
+	ep, _ := config.ParseEndpoint(hs.URL)
+	_, err := rex.NewServer(ep).DialControl(ctx(t), false)
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("dial through prexy: %v, want HTTP 502", err)
+	}
+	if !strings.Contains(logs.String(), "sandbox boxy is not running") {
+		t.Fatalf("log lacks the command's stderr:\n%s", logs.String())
+	}
 }

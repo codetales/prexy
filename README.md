@@ -66,25 +66,58 @@ The integration tests start isolated Rex servers from `rex` on `PATH`, or from
 
 ## Configure
 
-`~/.config/prexy/config.toml` (or `--config PATH`):
+`~/.config/prexy/config.toml` (or `--config PATH`). Each upstream is reached
+either at an `endpoint` or through a `command`.
 
 ```toml
+# Preferred: a command whose stdin and stdout carry the connection. The Rex
+# server then needs no network listener at all, only its Unix socket.
 [[upstream]]
-name = "sandbox"                       # shown in logs and refusals
-listen = "127.0.0.1:7301"              # loopback only
-endpoint = "http://sandbox.local:7297" # http://, https:// or unix:///path
+name = "Boxy"                          # shown in logs and refusals
+listen = "127.0.0.1:47311"             # loopback only
+command = ["sbx", "exec", "boxy", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
 permissions = ["session.select"]       # empty or missing: deny everything
 
 [[upstream]]
-name = "devbox"
-listen = "127.0.0.1:7302"
-endpoint = "unix:///Users/me/.ssh/devbox-rex.sock"   # e.g. the local end of ssh -L
+name = "Devbox"
+listen = "127.0.0.1:47312"
+command = ["ssh", "devbox", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
+
+# Or an address: http://host:port, https://host:port or unix:///path.
+[[upstream]]
+name = "Lab"
+listen = "127.0.0.1:47313"
+endpoint = "http://lab.local:7297"
 ```
 
-prexy does not start SSH or Tailscale itself. To reach a server over SSH,
-forward its socket or port yourself (for example
-`ssh -L ~/.ssh/devbox-rex.sock:/run/user/1000/rex/server.sock devbox`) and point
-`endpoint` at the local end.
+### Command upstreams
+
+- **No shell:** prexy runs `command` directly, with no shell, once for every
+  connection. That means Rex.app's control connection, one data connection per
+  visible pane, and prexy's own short checks. Closing a connection ends the
+  command's whole process group. If the command fails, Rex.app gets an HTTP 502
+  and prexy logs the command's stderr.
+- **Socket access:** `socat` (or any program that joins stdin and stdout to the
+  socket) must run as the user who owns the Rex socket. The socket is mode
+  `0600`.
+- **Connection cost:** every new connection pays the command's start-up time.
+  For `ssh`, turn on connection sharing so only the first connection does a
+  full handshake:
+
+  ```
+  # ~/.ssh/config
+  Host devbox
+      ControlMaster auto
+      ControlPath ~/.ssh/cm-%C
+      ControlPersist 10m
+  ```
+
+  To see what one connection costs, time a no-op: `time sbx exec boxy true`
+  or `time ssh devbox true`.
+- **Close the old door:** once a server is reached through a command, start
+  its Rex server without `--extra-listen …` and `--allow-anonymous`, and stop
+  publishing its port. Otherwise anything that can reach that port bypasses
+  prexy, and gets full access.
 
 Run it:
 
@@ -95,7 +128,7 @@ prexy --config ~/.config/prexy/config.toml     # -v for debug logs
 ## Point Rex.app at prexy
 
 1. Add a host for each upstream whose endpoint is prexy's listener, for example
-   `rex hosts add sandbox http://127.0.0.1:7301`. Remove any host entries that
+   `rex hosts add Boxy http://127.0.0.1:47311`. Remove any host entries that
    reach those servers directly.
 2. Turn on Rex.app's Remote Control (Settings → Server → Client Info). This
    switch is global: from then on prexy is the only thing standing between an

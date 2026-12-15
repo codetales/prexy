@@ -80,6 +80,12 @@ Control off is believed to allow all of them.
 - **No typing guard.** An allowed `session.select` can switch your view while
   you're typing. prexy only sees input sent to proxied servers, so a guard
   would be partial.
+- **Command upstreams remove the bypass.** With a `command` upstream
+  (`sbx exec …` or `ssh … socat`), the Rex server listens only on its Unix
+  socket, and nothing on the network can reach it. This holds only once its
+  `--extra-listen`/`--allow-anonymous` listener and any published port are
+  gone. Processes inside the sandbox can still use the socket; they are the
+  untrusted side either way.
 - **Hosts that bypass prexy aren't protected.** Rex.app's Remote Control switch
   is global, so a host reached directly gets full remote control.
 - **A malicious server can block navigation on other hosts.** If it claims

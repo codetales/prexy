@@ -33,6 +33,11 @@ type Upstream struct {
 	Listen string `toml:"listen"`
 	// Endpoint is the upstream Rex server: http://host:port, https://host:port or unix:///path.
 	Endpoint string `toml:"endpoint"`
+	// Command, instead of Endpoint, is a program whose stdin and stdout carry
+	// one connection to the server, such as
+	// ["sbx", "exec", "box", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"].
+	// prexy starts it once per connection, without a shell.
+	Command []string `toml:"command"`
 	// Permissions lists the client actions the upstream may request. Empty denies all.
 	Permissions []string `toml:"permissions"`
 }
@@ -86,8 +91,8 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: listen address already used", where)
 		}
 		listens[u.Listen] = true
-		if _, err := ParseEndpoint(u.Endpoint); err != nil {
-			return fmt.Errorf("%s: endpoint: %w", where, err)
+		if _, err := u.Target(); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		seen := map[string]bool{}
 		for _, p := range u.Permissions {
@@ -134,14 +139,41 @@ func checkListen(addr string) error {
 	return nil
 }
 
+// Target returns how to reach the upstream: its endpoint or its command.
+func (u *Upstream) Target() (Endpoint, error) {
+	switch {
+	case u.Endpoint != "" && len(u.Command) > 0:
+		return Endpoint{}, errors.New("set endpoint or command, not both")
+	case len(u.Command) > 0:
+		for _, a := range u.Command {
+			if strings.ContainsRune(a, 0) {
+				return Endpoint{}, errors.New("command: arguments must not contain NUL")
+			}
+		}
+		if strings.TrimSpace(u.Command[0]) == "" {
+			return Endpoint{}, errors.New("command: the program name is empty")
+		}
+		return Endpoint{Scheme: "exec", Command: u.Command}, nil
+	case u.Endpoint == "":
+		return Endpoint{}, errors.New("endpoint or command is required")
+	}
+	ep, err := ParseEndpoint(u.Endpoint)
+	if err != nil {
+		return Endpoint{}, fmt.Errorf("endpoint: %w", err)
+	}
+	return ep, nil
+}
+
 // Endpoint is a parsed upstream address.
 type Endpoint struct {
-	// Scheme is http, https or unix.
+	// Scheme is http, https, unix or exec.
 	Scheme string
 	// Host is host:port for http(s).
 	Host string
 	// Path is the socket path for unix.
 	Path string
+	// Command is the program and arguments for exec.
+	Command []string
 }
 
 // ParseEndpoint parses http://host:port, https://host:port or unix:///path.

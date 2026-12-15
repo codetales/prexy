@@ -45,6 +45,13 @@ func NewServer(ep config.Endpoint) *Server {
 		IdleConnTimeout:     30 * time.Second,
 	}
 	u := &url.URL{Scheme: ep.Scheme, Host: ep.Host}
+	if ep.Scheme == "exec" {
+		argv := ep.Command
+		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return DialCommand(ctx, argv)
+		}
+		u = &url.URL{Scheme: "http", Host: "rex"}
+	}
 	if ep.Scheme == "unix" {
 		path := ep.Path
 		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {

@@ -28,11 +28,19 @@ permissions = ["session.select"]
 name = "sandbox"
 listen = "[::1]:7302"
 endpoint = "unix:///tmp/rex-sandbox.sock"
+
+[[upstream]]
+name = "boxy"
+listen = "127.0.0.1:7303"
+command = ["sbx", "exec", "boxy", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Upstreams) != 2 || !c.Upstreams[0].Allows("session.select") || c.Upstreams[1].Allows("session.select") {
+	if ep, err := c.Upstreams[2].Target(); err != nil || ep.Scheme != "exec" || ep.Command[0] != "sbx" {
+		t.Fatalf("command upstream: %+v, %v", ep, err)
+	}
+	if len(c.Upstreams) != 3 || !c.Upstreams[0].Allows("session.select") || c.Upstreams[1].Allows("session.select") {
 		t.Fatalf("unexpected config %+v", c)
 	}
 }
@@ -40,17 +48,20 @@ endpoint = "unix:///tmp/rex-sandbox.sock"
 func TestLoadErrors(t *testing.T) {
 	base := "[[upstream]]\nname = \"a\"\nlisten = \"127.0.0.1:7301\"\nendpoint = \"http://h:1\"\n"
 	tests := map[string]string{
-		"empty":            "",
-		"unknown key":      base + "colour = \"red\"\n",
-		"no name":          "[[upstream]]\nlisten = \"127.0.0.1:1\"\nendpoint = \"http://h:1\"\n",
-		"public listen":    strings.Replace(base, "127.0.0.1", "0.0.0.0", 1),
-		"hostname listen":  strings.Replace(base, "127.0.0.1", "example.com", 1),
-		"no port":          strings.Replace(base, "http://h:1", "http://h", 1),
-		"ssh endpoint":     strings.Replace(base, "http://h:1", "ssh://h", 1),
-		"endpoint path":    strings.Replace(base, "http://h:1", "http://h:1/x", 1),
-		"unknown perm":     base + "permissions = [\"client.url.open\"]\n",
-		"duplicate name":   base + base,
-		"duplicate listen": base + strings.Replace(base, `"a"`, `"b"`, 1),
+		"empty":                "",
+		"unknown key":          base + "colour = \"red\"\n",
+		"no name":              "[[upstream]]\nlisten = \"127.0.0.1:1\"\nendpoint = \"http://h:1\"\n",
+		"public listen":        strings.Replace(base, "127.0.0.1", "0.0.0.0", 1),
+		"hostname listen":      strings.Replace(base, "127.0.0.1", "example.com", 1),
+		"no port":              strings.Replace(base, "http://h:1", "http://h", 1),
+		"ssh endpoint":         strings.Replace(base, "http://h:1", "ssh://h", 1),
+		"endpoint path":        strings.Replace(base, "http://h:1", "http://h:1/x", 1),
+		"endpoint and command": base + "command = [\"ssh\", \"h\"]\n",
+		"empty command":        strings.Replace(base, "endpoint = \"http://h:1\"", "command = []", 1),
+		"blank program":        strings.Replace(base, "endpoint = \"http://h:1\"", "command = [\" \"]", 1),
+		"unknown perm":         base + "permissions = [\"client.url.open\"]\n",
+		"duplicate name":       base + base,
+		"duplicate listen":     base + strings.Replace(base, `"a"`, `"b"`, 1),
 	}
 	for name, body := range tests {
 		if _, err := Load(write(t, body)); err == nil {
