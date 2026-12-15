@@ -93,3 +93,35 @@ Control off is believed to allow all of them.
   servers to a newer API revision keeps working, because prexy pins revision
   31. To use a newer revision, review its new messages and update the allow
   lists in `internal/proxy/events.go`.
+
+## Observed with Rex.app 1.0.0 (2026-12-15)
+
+These results come from a live session with Rex.app behind prexy, with
+Remote Control on and Boxy as the upstream.
+
+- **Direct requests:**
+  - `client.url.open`, `rex open`, `client.tab.new` and
+    `client.setting.*` were refused by prexy, and nothing happened on the Mac.
+  - `session.select` with a made-up session was refused, with extra arguments
+    got `bad_request`, and with a foreign window got `not_found`.
+  - `session.select` of the host's own session, with and without
+    `window_id`, was performed by Rex.app.
+  - The connection stayed up throughout.
+- **Prompts:** Rex.app received a `rex.ui.input` prompt started by
+  `rex do` on the server and answered it immediately without showing it. The
+  fake-dialog risk (item 2 above) does not apply to Rex.app 1.0.0.
+- **Keybindings and queued actions:** Rex.app never sent `client.action` to
+  the remote server, even for that server's existing bindings. Rex.app takes
+  its keymap and Lua actions from the Mac's home server, so a remote server's
+  `init.lua` bindings (item 1) and `rex.client.queue` results can't be
+  triggered by key presses. prexy's filter for queued actions stays as
+  defence in depth and is covered by the integration tests.
+- **OSC 52 in program output:** this set the Mac clipboard. It is passed
+  through by design (item 3), so a remote program can write your clipboard.
+- **OSC 9 and OSC 777 notifications:** no notification was shown, which
+  points to Rex.app or macOS settings, since prexy passes them through.
+- **Still unverified:**
+  - forged `url_clicked` events;
+  - a `session.select` from one proxied host naming another proxied host's
+    session (covered only by the integration tests);
+  - reconnecting after sleep.
