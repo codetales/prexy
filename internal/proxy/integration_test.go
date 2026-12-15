@@ -221,6 +221,8 @@ type world struct {
 	ups   map[string]*rexServer
 	proxy map[string]*rex.Server // prexy's listener per upstream
 	urls  map[string]string
+	http  map[string]*http.Client
+	unix  bool
 	app   map[string]*rex.Client
 	rec   map[string]*recorder
 	logs  *logBuffer
@@ -243,15 +245,37 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
-func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]string, viaCommand bool) *world {
+// mode picks how prexy reaches upstreams and how clients reach prexy.
+type mode struct {
+	command    bool // upstreams through a command (socat) instead of a socket
+	unixListen bool // prexy listens on Unix sockets instead of loopback TCP
+}
+
+func freePort(t *testing.T) int {
 	t.Helper()
-	w := &world{ups: servers, proxy: map[string]*rex.Server{}, urls: map[string]string{}, app: map[string]*rex.Client{}, rec: map[string]*recorder{}, logs: &logBuffer{}}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]string, m mode) *world {
+	t.Helper()
+	w := &world{ups: servers, proxy: map[string]*rex.Server{}, urls: map[string]string{}, http: map[string]*http.Client{}, unix: m.unixListen, app: map[string]*rex.Client{}, rec: map[string]*recorder{}, logs: &logBuffer{}}
 	cfg := &config.Config{}
-	port := 1
+	sockDir, err := os.MkdirTemp("", "pxl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
 	for name, s := range servers {
-		port++
-		up := config.Upstream{Name: name, Listen: fmt.Sprintf("127.0.0.1:%d", port), Endpoint: "unix://" + s.sock, Permissions: perms[name]}
-		if viaCommand {
+		up := config.Upstream{Name: name, Listen: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Endpoint: "unix://" + s.sock, Permissions: perms[name]}
+		if m.unixListen {
+			up.Listen = filepath.Join(sockDir, "sub", name+".sock") // sub/ is created by prexy
+		}
+		if m.command {
 			// Like `sbx exec box socat ...` or `ssh host socat ...`, minus the hop.
 			up.Endpoint, up.Command = "", []string{"socat", "STDIO", "UNIX-CONNECT:" + s.sock}
 		}
@@ -267,13 +291,43 @@ func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]st
 			t.Logf("prexy log:\n%s", tail(w.logs.String(), 4000))
 		}
 	})
-	for name := range servers {
-		hs := httptest.NewServer(p.Handler(name))
-		t.Cleanup(hs.Close)
-		w.urls[name] = hs.URL
-		ep, _ := config.ParseEndpoint(hs.URL)
-		w.proxy[name] = rex.NewServer(ep)
-		w.app[name], w.rec[name] = w.connectApp(t, name, "")
+	runCtx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Run(runCtx) }()
+	t.Cleanup(func() {
+		stop()
+		<-done
+		for _, up := range cfg.Upstreams {
+			if network, addr, _ := config.ParseListen(up.Listen); network == "unix" {
+				if _, err := os.Stat(addr); err == nil {
+					t.Errorf("socket %s left behind", addr)
+				}
+			}
+		}
+	})
+	for _, up := range cfg.Upstreams {
+		network, addr, _ := config.ParseListen(up.Listen)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if c, err := net.Dial(network, addr); err == nil {
+				c.Close()
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("prexy is not listening on %s", up.Listen)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		ep := config.Endpoint{Scheme: "unix", Path: addr}
+		if network == "tcp" {
+			ep, _ = config.ParseEndpoint("http://" + addr)
+		} else if fi, err := os.Stat(addr); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("socket %s: mode %v, %v; want 0600", addr, fi.Mode().Perm(), err)
+		}
+		w.proxy[up.Name] = rex.NewServer(ep)
+		w.urls[up.Name] = w.proxy[up.Name].BaseURL.String()
+		w.http[up.Name] = &http.Client{Transport: w.proxy[up.Name].Transport}
+		w.app[up.Name], w.rec[up.Name] = w.connectApp(t, up.Name, "")
 	}
 	return w
 }
@@ -368,16 +422,19 @@ end }
 `
 
 // setup starts hosts a (session.select permitted) and b (nothing permitted).
-func setup(t *testing.T, viaCommand bool) (w *world, sessB string, a, b *rexServer) {
+func setup(t *testing.T, m mode) (w *world, sessB string, a, b *rexServer) {
 	t.Helper()
 	b = startRex(t, "b", "")
 	sessB, _, _ = newSession(t, agent(t, b), "b-work")
 	a = startRex(t, "a", fmt.Sprintf(initLuaA, sessB))
-	w = newWorld(t, map[string]*rexServer{"a": a, "b": b}, map[string][]string{"a": {"session.select"}}, viaCommand)
+	w = newWorld(t, map[string]*rexServer{"a": a, "b": b}, map[string][]string{"a": {"session.select"}}, m)
 	return w, sessB, a, b
 }
 
-func TestIntegration(t *testing.T) { runIntegration(t, false) }
+func TestIntegration(t *testing.T) { runIntegration(t, mode{}) }
+
+// TestIntegrationUnixListener runs the suite with prexy listening on Unix sockets.
+func TestIntegrationUnixListener(t *testing.T) { runIntegration(t, mode{unixListen: true}) }
 
 // TestIntegrationCommand runs the same suite with every upstream connection
 // carried by a command's stdin and stdout.
@@ -385,11 +442,11 @@ func TestIntegrationCommand(t *testing.T) {
 	if _, err := exec.LookPath("socat"); err != nil {
 		t.Skip("socat not found")
 	}
-	runIntegration(t, true)
+	runIntegration(t, mode{command: true})
 }
 
-func runIntegration(t *testing.T, viaCommand bool) {
-	w, sessB, a, b := setup(t, viaCommand)
+func runIntegration(t *testing.T, m mode) {
+	w, sessB, a, b := setup(t, m)
 	agentA, agentB := agent(t, a), agent(t, b)
 	appA, appB := w.app["a"].Welcome.Client.ID, w.app["b"].Welcome.Client.ID
 	sessA, winA, blockA := newSession(t, agentA, "a-work")
@@ -514,7 +571,7 @@ func runIntegration(t *testing.T, viaCommand bool) {
 
 	t.Run("plain http paths", func(t *testing.T) {
 		for path, want := range map[string]int{"/llms.txt": 200, "/api/help": 200, "/nope": 404, "/api/../etc": 404} {
-			resp, err := http.Get(w.urls["a"] + path)
+			resp, err := w.http["a"].Get(w.urls["a"] + path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -525,13 +582,18 @@ func runIntegration(t *testing.T, viaCommand bool) {
 		}
 		req, _ := http.NewRequest("GET", w.urls["a"]+"/llms.txt", nil)
 		req.Host = "evil.example"
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := w.http["a"].Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != 403 {
-			t.Errorf("foreign Host: %d, want 403", resp.StatusCode)
+		// Browsers reach only TCP listeners, so only those check Host.
+		want := 403
+		if w.unix {
+			want = 200
+		}
+		if resp.StatusCode != want {
+			t.Errorf("foreign Host: %d, want %d", resp.StatusCode, want)
 		}
 	})
 
@@ -555,7 +617,7 @@ func runIntegration(t *testing.T, viaCommand bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dc, _, err := websocket.Dial(ctx(t), strings.Replace(w.urls["a"], "http", "ws", 1)+"/api/data", &websocket.DialOptions{Subprotocols: []string{"rex.data.terminal.v1"}})
+		dc, _, err := websocket.Dial(ctx(t), strings.Replace(w.urls["a"], "http", "ws", 1)+"/api/data", &websocket.DialOptions{HTTPClient: w.http["a"], Subprotocols: []string{"rex.data.terminal.v1"}})
 		if err != nil {
 			t.Fatal(err)
 		}

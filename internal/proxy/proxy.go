@@ -5,6 +5,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -25,6 +26,9 @@ type upstream struct {
 	auth *Authorizer
 	log  *slog.Logger
 	rp   *httputil.ReverseProxy
+	// unix is set when the listener is a Unix socket, which browsers can't
+	// reach, so the Host and Origin checks for TCP don't apply.
+	unix bool
 }
 
 // Proxy serves every configured upstream.
@@ -65,21 +69,33 @@ func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *s
 	return &upstream{cfg: cfg, srv: srv, auth: auth, log: log, rp: rp}
 }
 
-// Run listens on every upstream's address until ctx ends.
+// Run listens on every upstream's address until ctx ends. Unix sockets are
+// removed when it returns.
 func (p *Proxy) Run(ctx context.Context) error {
 	var servers []*http.Server
+	var listeners []net.Listener
+	closeAll := func() {
+		for _, ln := range listeners {
+			ln.Close()
+		}
+	}
 	errc := make(chan error, len(p.ups))
 	for _, u := range p.ups {
-		ln, err := net.Listen("tcp", u.cfg.Listen)
+		network, addr, err := config.ParseListen(u.cfg.Listen)
 		if err != nil {
-			for _, s := range servers {
-				s.Close()
-			}
+			closeAll()
 			return err
 		}
+		ln, err := listen(network, addr)
+		if err != nil {
+			closeAll()
+			return fmt.Errorf("upstream %q: %w", u.cfg.Name, err)
+		}
+		listeners = append(listeners, ln)
+		u.unix = network == "unix"
 		s := &http.Server{Handler: u, ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, s)
-		p.log.Info("listening", "upstream", u.cfg.Name, "listen", ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.cfg.Command, "permissions", u.cfg.Permissions)
+		p.log.Info("listening", "upstream", u.cfg.Name, "listen", network+":"+ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.cfg.Command, "permissions", u.cfg.Permissions)
 		go func() { errc <- s.Serve(ln) }()
 	}
 	select {
@@ -94,10 +110,11 @@ func (p *Proxy) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.Close() // control relays end with their connections
+			s.Close() // closes the listeners; control relays end with their connections
 		}()
 	}
 	wg.Wait()
+	closeAll()
 	return nil
 }
 
@@ -120,7 +137,7 @@ var passPaths = map[string]bool{
 }
 
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !loopbackHost(r.Host) {
+	if !u.unix && !loopbackHost(r.Host) {
 		// Guards against DNS rebinding from a web page in a local browser.
 		http.Error(w, `{"error":"prexy: unexpected Host"}`, http.StatusForbidden)
 		return
@@ -133,7 +150,7 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/control":
 		u.serveControl(w, r)
 	case passPaths[r.URL.Path]:
-		if r.Header.Get("Origin") != "" {
+		if !u.unix && r.Header.Get("Origin") != "" {
 			http.Error(w, `{"error":"prexy: browser requests are not relayed"}`, http.StatusForbidden)
 			return
 		}
@@ -169,6 +186,7 @@ func (u *upstream) serveControl(w http.ResponseWriter, r *http.Request) {
 		Subprotocols:         []string{rex.ControlSubprotocol},
 		CompressionMode:      websocket.CompressionNoContextTakeover,
 		CompressionThreshold: 512,
+		InsecureSkipVerify:   u.unix, // the Origin check guards TCP listeners against browsers
 	})
 	if err != nil {
 		server.CloseNow()

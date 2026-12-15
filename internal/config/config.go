@@ -29,7 +29,9 @@ type Config struct {
 type Upstream struct {
 	// Name identifies the upstream in logs and refusal messages.
 	Name string `toml:"name"`
-	// Listen is the loopback address the native client connects to, such as 127.0.0.1:7301.
+	// Listen is where the native client connects: a loopback address such as
+	// 127.0.0.1:7301, or a Unix socket path such as ~/.prexy/boxy.sock
+	// (also written unix:///Users/me/.prexy/boxy.sock).
 	Listen string `toml:"listen"`
 	// Endpoint is the upstream Rex server: http://host:port, https://host:port or unix:///path.
 	Endpoint string `toml:"endpoint"`
@@ -84,13 +86,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: duplicate name", where)
 		}
 		names[u.Name] = true
-		if err := checkListen(u.Listen); err != nil {
+		network, addr, err := ParseListen(u.Listen)
+		if err != nil {
 			return fmt.Errorf("%s: listen: %w", where, err)
 		}
-		if listens[u.Listen] {
+		if listens[network+" "+addr] {
 			return fmt.Errorf("%s: listen address already used", where)
 		}
-		listens[u.Listen] = true
+		listens[network+" "+addr] = true
 		if _, err := u.Target(); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
@@ -116,6 +119,37 @@ func (u *Upstream) Allows(perm string) bool {
 		}
 	}
 	return false
+}
+
+// maxSocketPath is the longest Unix socket path every supported system
+// accepts (macOS allows 103 bytes plus a terminating NUL).
+const maxSocketPath = 103
+
+// ParseListen returns the network ("tcp" or "unix") and address of a listen
+// setting. A Unix socket is unix:///abs/path, /abs/path or ~/path.
+func ParseListen(s string) (network, addr string, err error) {
+	path, isUnix := strings.CutPrefix(s, "unix://")
+	if !isUnix && (strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/")) {
+		path, isUnix = s, true
+	}
+	if !isUnix {
+		return "tcp", s, checkListen(s)
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", "", err
+		}
+		path = filepath.Join(home, rest)
+	}
+	if !filepath.IsAbs(path) {
+		return "", "", fmt.Errorf("socket path %q must be absolute", path)
+	}
+	path = filepath.Clean(path)
+	if len(path) > maxSocketPath {
+		return "", "", fmt.Errorf("socket path %q is longer than %d bytes", path, maxSocketPath)
+	}
+	return "unix", path, nil
 }
 
 func checkListen(addr string) error {

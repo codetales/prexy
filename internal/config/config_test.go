@@ -69,3 +69,25 @@ func TestLoadErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestParseListen(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	tests := []struct{ in, network, addr string }{
+		{"127.0.0.1:7301", "tcp", "127.0.0.1:7301"},
+		{"[::1]:7301", "tcp", "[::1]:7301"},
+		{"unix:///tmp/p/boxy.sock", "unix", "/tmp/p/boxy.sock"},
+		{"/tmp/p/../p/boxy.sock", "unix", "/tmp/p/boxy.sock"},
+		{"~/.prexy/boxy.sock", "unix", filepath.Join(home, ".prexy/boxy.sock")},
+	}
+	for _, tt := range tests {
+		n, a, err := ParseListen(tt.in)
+		if err != nil || n != tt.network || a != tt.addr {
+			t.Errorf("%s: %s %s %v, want %s %s", tt.in, n, a, err, tt.network, tt.addr)
+		}
+	}
+	for _, bad := range []string{"unix://relative.sock", "unix://~x", "/" + strings.Repeat("x", 120), "0.0.0.0:1", "relative.sock"} {
+		if _, _, err := ParseListen(bad); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+}
