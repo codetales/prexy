@@ -10,6 +10,7 @@ const (
 	eventDrop                      // drop and log
 	eventPerform                   // client_perform_requested: authorize
 	eventCallReq                   // client_call_requested: refuse
+	eventTunnel                    // a tunnel's connection_requested: allowed only for agent forwards
 )
 
 // Server events of API revision 31 that pass through unchanged. Anything not
@@ -106,6 +107,9 @@ func classifyEvent(payload json.RawMessage) (class eventClass, name string) {
 				return eventDrop, "malformed block_event"
 			}
 			name += "/" + be.Creator + "/" + be.Name
+			if be.Name == "connection_requested" {
+				return eventTunnel, name
+			}
 			if forwardBlockEvents[be.Name] {
 				return eventForward, name
 			}

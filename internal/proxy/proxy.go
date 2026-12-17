@@ -26,6 +26,8 @@ type upstream struct {
 	auth *Authorizer
 	log  *slog.Logger
 	rp   *httputil.ReverseProxy
+	// agentBlocks are the SSH agent tunnels each client created through prexy.
+	agentBlocks agentBlocks
 	// unix is set when the listener is a Unix socket, which browsers can't
 	// reach, so the Host and Origin checks for TCP don't apply.
 	unix bool
@@ -98,6 +100,26 @@ func (p *Proxy) Run(ctx context.Context) error {
 		p.log.Info("listening", "upstream", u.cfg.Name, "listen", network+":"+ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.cfg.Command, "permissions", u.cfg.Permissions)
 		go func() { errc <- s.Serve(ln) }()
 	}
+	// SSH agent forwarders connect through the listeners, so start them now
+	// and stop them before the listeners close.
+	agentCtx, stopAgents := context.WithCancel(context.Background())
+	var agents sync.WaitGroup
+	for _, u := range p.ups {
+		if !u.cfg.Allows("ssh-agent") {
+			continue
+		}
+		network, addr, _ := config.ParseListen(u.cfg.Listen)
+		sup, err := newAgentSupervisor(u, network, addr)
+		if err != nil {
+			p.log.Error("SSH agent forwarding needs the rex CLI on PATH", "upstream", u.cfg.Name, "err", err)
+			continue
+		}
+		agents.Add(1)
+		go func() {
+			defer agents.Done()
+			sup.run(agentCtx)
+		}()
+	}
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
@@ -105,6 +127,8 @@ func (p *Proxy) Run(ctx context.Context) error {
 			p.log.Error("listener failed", "err", err)
 		}
 	}
+	stopAgents()
+	agents.Wait()
 	var wg sync.WaitGroup
 	for _, s := range servers {
 		wg.Add(1)

@@ -69,8 +69,8 @@ func TestClassifyEvent(t *testing.T) {
 		{se("mystery", `{}`), eventDrop},
 		{be("com.superlogical.terminal", "bell"), eventForward},
 		{be("com.superlogical.terminal", "url_clicked"), eventForward},
-		{be("com.superlogical.tunnel", "connection_requested"), eventDrop},
-		{be("", "connection_requested"), eventDrop},
+		{be("com.superlogical.tunnel", "connection_requested"), eventTunnel},
+		{be("", "connection_requested"), eventTunnel},
 		{be("com.example.x", "launch_missiles"), eventDrop},
 	}
 	for _, tt := range tests {

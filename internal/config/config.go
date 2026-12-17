@@ -18,6 +18,9 @@ import (
 // upstream may ask the native client to perform.
 var KnownPermissions = map[string]bool{
 	"session.select": true,
+	// ssh-agent forwards this computer's SSH agent into every session of the
+	// host, and allows `rex forward ssh-agent` through prexy.
+	"ssh-agent": true,
 }
 
 // Config is the whole configuration file.
@@ -40,8 +43,11 @@ type Upstream struct {
 	// ["sbx", "exec", "box", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"].
 	// prexy starts it once per connection, without a shell.
 	Command []string `toml:"command"`
-	// Permissions lists the client actions the upstream may request. Empty denies all.
+	// Permissions lists what the upstream may do. Empty denies all.
 	Permissions []string `toml:"permissions"`
+	// SSHAgentSocket is the agent to forward with the ssh-agent permission,
+	// such as 1Password's socket. Empty means prexy's own SSH_AUTH_SOCK.
+	SSHAgentSocket string `toml:"ssh_agent_socket"`
 }
 
 // DefaultPath returns ~/.config/prexy/config.toml, honouring XDG_CONFIG_HOME.
@@ -97,6 +103,14 @@ func (c *Config) Validate() error {
 		if _, err := u.Target(); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
+		if u.SSHAgentSocket != "" {
+			if !u.Allows("ssh-agent") {
+				return fmt.Errorf("%s: ssh_agent_socket is set but the ssh-agent permission is not", where)
+			}
+			if p := ExpandHome(u.SSHAgentSocket); !filepath.IsAbs(p) {
+				return fmt.Errorf("%s: ssh_agent_socket must be an absolute path or start with ~/", where)
+			}
+		}
 		seen := map[string]bool{}
 		for _, p := range u.Permissions {
 			if !KnownPermissions[p] {
@@ -119,6 +133,16 @@ func (u *Upstream) Allows(perm string) bool {
 		}
 	}
 	return false
+}
+
+// ExpandHome replaces a leading ~/ with the home directory.
+func ExpandHome(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, rest)
+		}
+	}
+	return p
 }
 
 // maxSocketPath is the longest Unix socket path every supported system

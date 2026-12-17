@@ -40,6 +40,13 @@ type relay struct {
 	// responses carry client_actions to filter.
 	actionReqs sync.Map
 
+	// agentReqs holds upstream ids of in-flight requests creating an SSH agent tunnel.
+	agentReqs sync.Map
+	// clientID is the client this connection serves, from the welcome.
+	clientID atomic.Value
+	// lastSeq is the seq of the last event sent to the client, for responses prexy makes itself.
+	lastSeq atomic.Int64
+
 	// Server-to-client state, touched only by serverToClient.
 	dropped []int64 // upstream seqs of events not delivered, ascending
 }
@@ -129,7 +136,13 @@ func (r *relay) clientToServer(ctx context.Context) error {
 				return err
 			}
 		} else {
-			data = r.rewriteRequest(data)
+			var reply []byte
+			if data, reply = r.rewriteRequest(data); reply != nil {
+				if err := r.client.Write(ctx, websocket.MessageText, reply); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		if err := r.server.Write(ctx, websocket.MessageText, data); err != nil {
 			return err
@@ -173,21 +186,34 @@ func intField(m map[string]json.RawMessage, key string) (int64, error) {
 	return n, err
 }
 
-// rewriteRequest prefixes the request id and strips the cross-server fields
-// of client.action. Messages it can't parse go through unchanged, so the
-// server reports the protocol error as it would without prexy.
-func (r *relay) rewriteRequest(data []byte) []byte {
+// rewriteRequest prefixes the request id, strips the cross-server fields of
+// client.action, and checks requests that create an SSH agent tunnel. If it
+// answers a request itself, it returns that response as reply. Messages it
+// can't parse go through unchanged, so the server reports the protocol error
+// as it would without prexy.
+func (r *relay) rewriteRequest(data []byte) (out, reply []byte) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(data, &m) != nil {
-		return data
+		return data, nil
 	}
 	var id, method string
 	if json.Unmarshal(m["id"], &id) != nil || id == "" {
-		return data
+		return data, nil
 	}
 	json.Unmarshal(m["method"], &method)
 	upID := clientIDPrefix + id
 	m["id"], _ = json.Marshal(upID)
+	if method == "session.new_block" {
+		if p, ok := agentTunnelRequest(m["payload"]); ok {
+			if !r.up.cfg.Allows("ssh-agent") {
+				r.log.Warn("refused SSH agent forward", "upstream", r.up.cfg.Name)
+				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name))
+			}
+			// The owner's local agent path is for display only; keep it private.
+			m["payload"] = p
+			r.agentReqs.Store(upID, true)
+		}
+	}
 	if method == "client.action" {
 		r.actionReqs.Store(upID, true)
 		var p map[string]json.RawMessage
@@ -200,9 +226,38 @@ func (r *relay) rewriteRequest(data []byte) []byte {
 	}
 	out, err := json.Marshal(m)
 	if err != nil {
-		return data
+		return data, nil
 	}
-	return out
+	return out, nil
+}
+
+// agentTunnelRequest reports whether a session.new_block payload creates an
+// SSH agent tunnel, and returns the payload without options.client_target.
+func agentTunnelRequest(payload json.RawMessage) (json.RawMessage, bool) {
+	var p map[string]json.RawMessage
+	if json.Unmarshal(payload, &p) != nil {
+		return payload, false
+	}
+	var flavor string
+	json.Unmarshal(p["flavor"], &flavor)
+	var opts map[string]json.RawMessage
+	json.Unmarshal(p["options"], &opts)
+	if flavor != "com.superlogical.tunnel.listen" || string(opts["ssh_agent"]) != "true" {
+		return payload, false
+	}
+	delete(opts, "client_target")
+	p["options"], _ = json.Marshal(opts)
+	out, _ := json.Marshal(p)
+	return out, true
+}
+
+// localError builds an error response to a client request prexy answers itself.
+func (r *relay) localError(id, code string, status int, message string) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"type": "response", "id": id, "seq": r.lastSeq.Load(),
+		"error": map[string]any{"code": code, "message": message, "status": status},
+	})
+	return b
 }
 
 func (r *relay) serverToClient(ctx context.Context) error {
@@ -246,6 +301,12 @@ func (r *relay) serverToClient(ctx context.Context) error {
 // welcome removes ways around prexy: carriers (such as QUIC on another port)
 // and optional features prexy doesn't know.
 func (r *relay) welcome(m map[string]json.RawMessage) []byte {
+	var c struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(m["client"], &c) == nil {
+		r.clientID.Store(c.ID)
+	}
 	if m["carriers"] != nil || m["features"] != nil {
 		delete(m, "carriers")
 		delete(m, "features")
@@ -265,7 +326,11 @@ func (r *relay) clientSeq(up int64) int64 {
 func (r *relay) setSeq(m map[string]json.RawMessage) {
 	var seq int64
 	if json.Unmarshal(m["seq"], &seq) == nil {
-		m["seq"] = json.RawMessage(strconv.FormatInt(r.clientSeq(seq), 10))
+		cs := r.clientSeq(seq)
+		m["seq"] = json.RawMessage(strconv.FormatInt(cs, 10))
+		if string(m["type"]) == `"event"` {
+			r.lastSeq.Store(cs)
+		}
 	}
 }
 
@@ -292,6 +357,15 @@ func (r *relay) response(ctx context.Context, m map[string]json.RawMessage) []by
 	}
 	m["id"], _ = json.Marshal(orig)
 	r.setSeq(m)
+	if _, isAgent := r.agentReqs.LoadAndDelete(id); isAgent && m["error"] == nil {
+		var p struct {
+			BlockID string `json:"block_id"`
+		}
+		if json.Unmarshal(m["payload"], &p) == nil && p.BlockID != "" {
+			r.up.agentBlocks.add(r.me(), p.BlockID)
+			r.log.Info("SSH agent forward created", "upstream", r.up.cfg.Name, "block", p.BlockID, "client", r.me())
+		}
+	}
 	if _, isAction := r.actionReqs.LoadAndDelete(id); isAction && m["payload"] != nil {
 		m["payload"] = r.filterActionResult(ctx, m["payload"])
 	}
@@ -361,6 +435,13 @@ func (r *relay) event(ctx context.Context, m map[string]json.RawMessage) []byte 
 		}
 	case eventCallReq:
 		r.refuseCall(ctx, m["payload"])
+	case eventTunnel:
+		if r.allowTunnel(m["payload"]) {
+			r.setSeq(m)
+			out, _ := json.Marshal(m)
+			return out
+		}
+		r.log.Warn("dropped event", "upstream", r.up.cfg.Name, "event", name)
 	default:
 		r.log.Warn("dropped event", "upstream", r.up.cfg.Name, "event", name)
 	}
@@ -443,4 +524,33 @@ func (r *relay) reply(ctx context.Context, callID string, v Verdict) {
 	if err := r.server.Write(ctx, websocket.MessageText, b); err != nil {
 		r.log.Warn("could not send refusal", "upstream", r.up.cfg.Name, "err", err)
 	}
+}
+
+func (r *relay) me() string {
+	id, _ := r.clientID.Load().(string)
+	return id
+}
+
+// allowTunnel passes a tunnel's connection_requested only when it is for an
+// SSH agent tunnel this client created through prexy, addressed to this
+// client, on a host with the ssh-agent permission.
+func (r *relay) allowTunnel(payload json.RawMessage) bool {
+	var ev struct {
+		Payload struct {
+			Event struct {
+				Payload struct {
+					BlockID string `json:"block_id"`
+					Payload struct {
+						Client string `json:"client"`
+					} `json:"payload"`
+				} `json:"payload"`
+			} `json:"event"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(payload, &ev) != nil {
+		return false
+	}
+	be := ev.Payload.Event.Payload
+	me := r.me()
+	return r.up.cfg.Allows("ssh-agent") && me != "" && be.Payload.Client == me && r.up.agentBlocks.has(me, be.BlockID)
 }

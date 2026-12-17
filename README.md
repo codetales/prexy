@@ -194,6 +194,53 @@ If new terminals open slowly:
 - **Read prexy's log** (`~/Library/Logs/prexy.log`). Failures show SSH's own
   message, such as `Permission denied (publickey)`.
 
+### SSH agent forwarding
+
+The `"ssh-agent"` permission forwards your SSH agent into **every session**
+of that host, including new ones, for as long as prexy runs. `git push` and
+`ssh` in those terminals can then use your keys. Hosts without the
+permission never see your agent.
+
+```toml
+[[upstream]]
+name = "Devbox"
+listen = "~/.prexy/devbox.sock"
+command = ["ssh", "-o", "BatchMode=yes", "devbox", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
+permissions = ["session.select", "ssh-agent"]
+# ssh_agent_socket = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"   # default: SSH_AUTH_SOCK
+```
+
+**How it works.** For each session, prexy runs Rex's own
+`rex forward ssh-agent -s <session>` through its own listener, and restarts it
+if it exits. It needs the `rex` CLI on the `PATH` that `prexy setup`
+recorded. Rex points `SSH_AUTH_SOCK` in each terminal of the session at the
+forward. Agent requests come back to your Mac, where your agent signs; keys
+never leave the Mac.
+
+**What prexy checks:**
+
+- **Which forwards are allowed:** only SSH agent tunnels created through
+  prexy, by the client that created them, on hosts with the permission. Other
+  tunnels stay blocked: `rex forward -R`, tunnels created by the server, and
+  requests sent to Rex.app.
+- **Hosts without the permission:** `rex forward ssh-agent` fails at once
+  with "prexy does not permit host … to use your SSH agent".
+- **Your local agent path:** removed before it reaches the host.
+- **Starting by hand:** you can still run `rex -S Devbox forward ssh-agent`
+  yourself on a permitted host. Rex allows one forward per session and the
+  newest wins, so a hand-started forward replaces prexy's until prexy restarts
+  its own.
+
+**Exposure.** This is `ssh -A`, made permanent. While prexy runs and the host
+is reachable, any process running as the host's Rex account, or as root, can
+have your agent sign: pushing or logging in as you. It can't copy your keys.
+To limit that:
+
+- Load keys with confirmation (`ssh-add -c` plus an askpass program, or an
+  agent that asks, such as 1Password or Secretive).
+- Or point `ssh_agent_socket` at a separate agent that holds only the keys
+  this host needs.
+
 ## Run
 
 ### As a macOS service (recommended)

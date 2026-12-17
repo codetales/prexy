@@ -24,7 +24,7 @@ from documentation; [manual-checklist.md](manual-checklist.md) confirms it.
 | `client_perform_requested`, from `client.perform`, `rex do` or `rex open` | Any process on the server can have Rex.app run any of its ~230 actions with any arguments, including settings and opening URLs or files. The envelope `session_id`/`block_id` is not checked by the server. | Default deny per host. `session.select` is allowed only when permitted, with exact arguments, and only for the requesting server's own sessions, windows and blocks. |
 | `client_actions` in a `client.action` result (`rex.client.queue`) | A key bound to a server Lua action returns arbitrary client actions to run. | Filtered with the same policy. |
 | `client_call_requested` | A Lua action makes your client call any method on another server you're connected to. | Refused. `servers`/`server` are stripped from `client.action`, so the server never learns of other servers. |
-| Tunnel `connection_requested` | Makes your client open local connections, for reverse forwards and ssh-agent forwarding. Block ownership can be steered to your client. | Dropped. Reverse forwards and agent forwarding don't work through prexy. |
+| Tunnel `connection_requested` | Makes your client open local connections, for reverse forwards and ssh-agent forwarding. Block ownership can be steered to your client. | Dropped, except on hosts with `"ssh-agent"`, for SSH agent tunnels the requesting client created through prexy, addressed to that client. Reverse forwards stay blocked. |
 | `carriers` in the welcome | Points the client at another port (QUIC) that bypasses prexy. | Removed, together with `features`. |
 | Unknown message, event and block-event types | New client-execution mechanisms. | Dropped (fail closed). The revision is pinned, so the server only sends revision-31 shapes. |
 | Cross-host confusion | Session IDs don't say which server they belong to, so server A could name server B's session. | Checked live against the requester, and against every other configured upstream (or its last known list). A server that claims another server's session only causes refusals. |
@@ -74,6 +74,21 @@ Control off is believed to allow all of them.
    home server (your Mac), so remote lists shouldn't be used.
 6. **`rex open FILE` downloads.** These arrive as `client.url.open`, so prexy
    refuses them. Rex.app-initiated downloads and uploads still work.
+
+## SSH agent forwarding (`"ssh-agent"`)
+
+- **On these hosts, prexy forwards your agent into every session while it
+  runs**, using Rex's own `rex forward ssh-agent`.
+- **Exposure is `ssh -A`'s, made permanent.** Any process running as the
+  server's account, or as root, can have your agent sign for as long as your
+  Mac is up and connected. It can't read your keys.
+- **What limits the damage:**
+  - Confirmation per use (`ssh-add -c`, 1Password, Secretive). The prompt
+    can't say which host asked.
+  - A separate agent with only the needed keys, set through
+    `ssh_agent_socket`.
+- **What the host learns:** it doesn't see your local agent path, because
+  prexy removes `client_target`.
 
 ## Known gaps
 
