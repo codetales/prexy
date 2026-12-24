@@ -424,6 +424,7 @@ func (r *relay) event(ctx context.Context, m map[string]json.RawMessage) []byte 
 	class, name := classifyEvent(m["payload"])
 	switch class {
 	case eventForward:
+		r.noteOwnerChange(m["payload"])
 		r.setSeq(m)
 		out, _ := json.Marshal(m)
 		return out
@@ -529,6 +530,36 @@ func (r *relay) reply(ctx context.Context, callID string, v Verdict) {
 func (r *relay) me() string {
 	id, _ := r.clientID.Load().(string)
 	return id
+}
+
+// noteOwnerChange follows block_owner_changed events. When this client
+// becomes the owner of an SSH agent tunnel created through prexy, such as a
+// forwarder that reconnected as a new client and claimed its tunnel again with
+// session.own_block, the tunnel's connection requests are allowed for it too.
+func (r *relay) noteOwnerChange(payload json.RawMessage) {
+	var ev struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Event struct {
+				Type    string `json:"type"`
+				Payload struct {
+					BlockID string `json:"block_id"`
+					Owner   string `json:"owner"`
+				} `json:"payload"`
+			} `json:"event"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(payload, &ev) != nil || ev.Type != "session_event" || ev.Payload.Event.Type != "block_owner_changed" {
+		return
+	}
+	p := ev.Payload.Event.Payload
+	me := r.me()
+	if me == "" || p.Owner != me || !r.up.cfg.Allows("ssh-agent") {
+		return
+	}
+	if !r.up.agentBlocks.has(me, p.BlockID) && r.up.agentBlocks.adopt(me, p.BlockID) {
+		r.log.Info("SSH agent forward taken over", "upstream", r.up.cfg.Name, "block", p.BlockID, "client", me)
+	}
 }
 
 // allowTunnel passes a tunnel's connection_requested only when it is for an
