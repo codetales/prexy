@@ -20,8 +20,9 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
 
-// Message is a control message in either direction. Only the fields prexy uses
-// are named; the relay keeps unknown fields by working on raw JSON instead.
+// Message is a control message in either direction, as this package's Client
+// reads it. Only the fields prexy uses are named. The relay does not use it:
+// it decodes each message strictly and rebuilds what it passes on.
 type Message struct {
 	Type    string          `json:"type"`
 	ID      string          `json:"id,omitempty"`
@@ -78,10 +79,21 @@ type Client struct {
 	pending map[string]chan Message
 	done    chan struct{}
 	err     error
+
+	// closed is closed by Close and CloseNow, so that the reader stops even
+	// while nobody takes its events.
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
+// eventBuffer is how many events wait in Events before the reader blocks.
+// The server decides how many it sends and how large each is, up to the
+// connection's read limit, so the buffer is small.
+const eventBuffer = 16
+
 // Handshake sends hello on an open control connection, reads the welcome and
-// starts the reader. Events beyond the channel's buffer block the reader.
+// starts the reader. Events beyond the channel's buffer block the reader
+// until they are taken or the Client is closed.
 //
 // The welcome must settle on APIRevision: every caller reads the server's
 // answers as that revision's shapes. Messages are decoded with encoding/json
@@ -99,7 +111,10 @@ func Handshake(ctx context.Context, conn *websocket.Conn, hello Hello) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{Conn: conn, Events: make(chan Message, 256), pending: map[string]chan Message{}, done: make(chan struct{})}
+	c := &Client{
+		Conn: conn, Events: make(chan Message, eventBuffer), pending: map[string]chan Message{},
+		done: make(chan struct{}), closed: make(chan struct{}),
+	}
 	if err := json.Unmarshal(data, &c.Welcome); err != nil {
 		return nil, err
 	}
@@ -113,13 +128,23 @@ func Handshake(ctx context.Context, conn *websocket.Conn, hello Hello) (*Client,
 	return c, nil
 }
 
-// read delivers messages until the connection ends or the server sends one
-// that doesn't decode. Reading stops there, and every waiting and later call
-// fails: the message may have been an answer or an event, so skipping it
-// would leave a caller waiting, or unaware of a change.
+// read delivers messages until the connection ends, the Client is closed, or
+// the server sends a message that doesn't decode. Reading stops there, and
+// every waiting and later call fails: the message may have been an answer or
+// an event, so skipping it would leave a caller waiting, or unaware of a
+// change.
 func (c *Client) read() {
 	defer close(c.done)
 	defer close(c.Events)
+	fail := func(err error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.err = err
+		for id, ch := range c.pending {
+			close(ch)
+			delete(c.pending, id)
+		}
+	}
 	for {
 		_, data, err := c.Conn.Read(context.Background())
 		var m Message
@@ -129,13 +154,7 @@ func (c *Client) read() {
 			}
 		}
 		if err != nil {
-			c.mu.Lock()
-			c.err = err
-			for id, ch := range c.pending {
-				close(ch)
-				delete(c.pending, id)
-			}
-			c.mu.Unlock()
+			fail(err)
 			return
 		}
 		switch m.Type {
@@ -148,10 +167,18 @@ func (c *Client) read() {
 				ch <- m
 			}
 		case "event":
-			c.Events <- m
+			select {
+			case c.Events <- m:
+			case <-c.closed:
+				// Nobody takes events any more: don't wait for room.
+				fail(errClosed)
+				return
+			}
 		}
 	}
 }
+
+var errClosed = errors.New("connection closed")
 
 // Done is closed when the connection's reader stops.
 func (c *Client) Done() <-chan struct{} { return c.done }
@@ -196,7 +223,7 @@ func (c *Client) CallMessage(ctx context.Context, method string, payload any) (M
 	select {
 	case m, ok := <-ch:
 		if !ok {
-			return Message{}, errors.New("connection closed")
+			return Message{}, errClosed
 		}
 		return m, nil
 	case <-ctx.Done():
@@ -207,5 +234,20 @@ func (c *Client) CallMessage(ctx context.Context, method string, payload any) (M
 	}
 }
 
-// Close ends the connection with a normal close frame.
-func (c *Client) Close() error { return c.Conn.Close(websocket.StatusNormalClosure, "") }
+// Close ends the connection with a normal close frame, so that the server
+// forgets the client at once, and stops the reader. It does not wait for the
+// server's answer: the close handshake runs in the background, where an
+// untrusted server that never answers holds only the connection, for the few
+// seconds the WebSocket library waits before it drops it.
+func (c *Client) Close() {
+	c.closeOnce.Do(func() {
+		close(c.closed)
+		go c.Conn.Close(websocket.StatusNormalClosure, "")
+	})
+}
+
+// CloseNow drops the connection without a close frame and stops the reader.
+func (c *Client) CloseNow() {
+	c.closeOnce.Do(func() { close(c.closed) })
+	c.Conn.CloseNow()
+}

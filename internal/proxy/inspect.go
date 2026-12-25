@@ -32,19 +32,35 @@ type serverInspector struct {
 	version string
 }
 
-func (si *serverInspector) withClient(ctx context.Context, upstream string, fn func(c *rex.Client) error) error {
+// maxOwnMessageBytes bounds a message on a connection of prexy's own: the
+// inspector's queries and the SSH agent session watch. It is the most a Rex
+// server sends in one message (limits.max_message_bytes in its welcome), a
+// quarter of what the relay accepts. Measured against Rex, session.list and
+// session.attach_all answer with about 60 bytes and the label per session,
+// session.view with about 750 bytes per window and session.list_blocks with
+// about 300 bytes per block, so a list of maxListedIDs fits several times.
+const maxOwnMessageBytes = 1 << 20
+
+// queryTimeout bounds one query, whatever the caller's context allows.
+const queryTimeout = 5 * time.Second
+
+func (si *serverInspector) withClient(ctx context.Context, upstream string, fn func(ctx context.Context, c *rex.Client) error) error {
 	srv := si.servers[upstream]
 	if srv == nil {
 		return fmt.Errorf("unknown upstream %q", upstream)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 	defer cancel()
 	conn, err := srv.DialControl(ctx, false)
 	if err != nil {
 		// No connection: the host is off, asleep or unreachable, or its
-		// command failed. Past this point a server has answered.
+		// command failed. Past this point a server has answered. This is
+		// also the error when the caller's time ran out during the dial:
+		// only the caller knows how much time the host had, see
+		// Authorizer.peers.
 		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
+	conn.SetReadLimit(maxOwnMessageBytes)
 	c, err := rex.Handshake(ctx, conn, rex.Hello{
 		APIRevision: rex.APIRevision, APIMinRevision: rex.APIRevision,
 		Client: &rex.ClientInfo{Kind: "other", Name: "prexy", Version: si.version},
@@ -58,11 +74,13 @@ func (si *serverInspector) withClient(ctx context.Context, upstream string, fn f
 		for range c.Events {
 		}
 	}()
-	if err := fn(c); err != nil {
-		// Don't wait for a goodbye from a server that didn't answer properly.
-		c.Conn.CloseNow()
+	if err := fn(ctx, c); err != nil {
+		// No goodbye for a server that didn't answer properly.
+		c.CloseNow()
 		return err
 	}
+	// Close never waits for the server's answer: a server that ignores the
+	// close frame must not hold up the decision, or use up its time.
 	c.Close()
 	return nil
 }
@@ -147,7 +165,7 @@ func decodeBlockList(res json.RawMessage) ([]string, error) {
 // list calls method on the upstream and decodes its result.
 func (si *serverInspector) list(ctx context.Context, upstream, method string, payload any, attach bool, decode func(json.RawMessage) ([]string, error)) ([]string, error) {
 	var ids []string
-	err := si.withClient(ctx, upstream, func(c *rex.Client) error {
+	err := si.withClient(ctx, upstream, func(ctx context.Context, c *rex.Client) error {
 		if attach {
 			if _, err := c.Call(ctx, "session.attach_all", map[string]string{"event_scope": "session"}); err != nil {
 				return err
