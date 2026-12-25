@@ -179,3 +179,28 @@ reacts, not whether prexy does its part, which the automated tests cover.
     dropped events on one connection, the `seq` on a response to an old
     request can be lower than the exact value. Does Rex.app's view stay
     correct?
+
+## Time limits, decision limit and tunnels (new)
+
+34. **Control handshake.** prexy contacts the server only for a WebSocket
+    handshake of version 13 that offers `rex.control.v1`. Step 1 passing is
+    the evidence. If Rex.app can't connect, look for `refused a request`
+    with `status=426` or `status=400` in prexy's log.
+35. **Slow hosts.** With a `command` upstream that is slow to connect, such
+    as `ssh` without connection sharing, repeat step 3 a few times. A host
+    has 2 seconds to list its sessions. If prexy refuses with "could not
+    list the sessions" or "ran out of time", record how long
+    `time ssh devbox true` takes.
+36. **Decision limit.** On the sandbox, run step 3's command 40 times in a
+    loop. The first 32 are performed. The rest are refused with "asked for
+    too many actions in a short time" until a second has passed for each.
+    Does ordinary use ever get near that?
+37. **Agent forward after a long drop.** With `ssh-agent` on the sandbox and
+    a session open, cut the connection to the sandbox for more than 60 s,
+    then restore it. prexy logs `SSH agent forward taken over`, and
+    `ssh-add -l` works again in the session that existed before the drop.
+38. **Restart after an error exit.** Run
+    `launchctl kill SIGKILL gui/$(id -u)/local.prexy`. That ends prexy the
+    way a failed listener does, as far as launchd can tell: without a
+    successful exit. `prexy status` says `running` again within about 10
+    seconds.
