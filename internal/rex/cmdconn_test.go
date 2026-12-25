@@ -37,6 +37,20 @@ func TestDialCommandFailureReportsStderr(t *testing.T) {
 	}
 }
 
+// A command that fails before reading its input reports why on a write too.
+func TestDialCommandFailureOnWriteReportsStderr(t *testing.T) {
+	c, err := DialCommand(context.Background(), []string{"sh", "-c", "echo nope >&2; exit 2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	<-c.(*cmdConn).exited
+	_, err = c.Write([]byte("ping"))
+	if err == nil || !strings.Contains(err.Error(), "nope") {
+		t.Fatalf("err = %v, want one carrying stderr", err)
+	}
+}
+
 func TestDialCommandMissingProgram(t *testing.T) {
 	if _, err := DialCommand(context.Background(), []string{"prexy-no-such-program"}); err == nil {
 		t.Fatal("no error")

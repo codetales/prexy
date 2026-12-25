@@ -76,20 +76,26 @@ type cmdConn struct {
 func (c *cmdConn) Read(p []byte) (int, error) {
 	n, err := c.out.Read(p)
 	if err == io.EOF {
-		// The command ended. Report a failure with its stderr, so logs say why.
-		select {
-		case <-c.exited:
-		case <-time.After(time.Second):
-		}
-		select {
-		case <-c.exited:
-			if c.waitErr != nil {
-				return n, c.failure()
-			}
-		default:
-		}
+		err = c.ended(err)
 	}
 	return n, err
+}
+
+// ended returns the command's failure with its stderr, so logs say why, if
+// the command ended that way, and err otherwise.
+func (c *cmdConn) ended(err error) error {
+	select {
+	case <-c.exited:
+	case <-time.After(time.Second):
+	}
+	select {
+	case <-c.exited:
+		if c.waitErr != nil {
+			return c.failure()
+		}
+	default:
+	}
+	return err
 }
 
 func (c *cmdConn) failure() error {
@@ -100,7 +106,14 @@ func (c *cmdConn) failure() error {
 	return fmt.Errorf("%s: %v: %s", c.name, c.waitErr, msg)
 }
 
-func (c *cmdConn) Write(p []byte) (int, error) { return c.in.Write(p) }
+func (c *cmdConn) Write(p []byte) (int, error) {
+	n, err := c.in.Write(p)
+	if errors.Is(err, syscall.EPIPE) {
+		// The command ended before it read this.
+		err = c.ended(err)
+	}
+	return n, err
+}
 
 // Close ends the stream at once, without a protocol goodbye: the server sees
 // the connection drop, as it would if the network went away.
