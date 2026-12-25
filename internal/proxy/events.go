@@ -1,6 +1,11 @@
 package proxy
 
-import "encoding/json"
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/coder/websocket"
+)
 
 // What the relay does with a server-to-client event.
 type eventClass int
@@ -129,4 +134,57 @@ func classifyEvent(payload json.RawMessage) (class eventClass, name string) {
 		return eventForward, ev.Type
 	}
 	return eventDrop, ev.Type
+}
+
+// event decides whether an event reaches the client, and renumbers it. An
+// event whose seq is not higher than the one before ends the connection: the
+// upstream numbers events upwards, and prexy's translation of response seqs
+// depends on it.
+func (r *relay) event(ctx context.Context, m *serverMessage) ([]byte, error) {
+	if m.Seq == nil {
+		r.warn("dropped event without seq")
+		r.refuseUnread(ctx, m.Payload)
+		return nil, nil
+	}
+	if !r.seqs.advance(*m.Seq) {
+		r.refuseUnread(ctx, m.Payload)
+		r.log.Warn("closed the connection: the upstream's event seq did not go up", "upstream", r.up.cfg.Name, "seq", *m.Seq, "last", r.seqs.last)
+		return nil, &closeError{websocket.StatusProtocolError, "the host sent events out of order"}
+	}
+	var payload json.RawMessage
+	class, name := classifyEvent(m.Payload)
+	switch class {
+	case eventForward:
+		payload = m.Payload
+	case eventOwner:
+		if r.noteOwnerChange(m.Payload) {
+			payload = m.Payload
+		}
+	case eventPerform:
+		payload = r.perform(ctx, m.Payload)
+	case eventCallReq:
+		r.refuseCall(ctx, m.Payload)
+	case eventTunnel:
+		if r.allowTunnel(m.Payload) {
+			payload = m.Payload
+		}
+	default:
+		// If the event is a request that classifyEvent could not read, refuse it.
+		r.refuseUnread(ctx, m.Payload)
+	}
+	if payload == nil {
+		if class != eventPerform && class != eventCallReq {
+			r.warn("dropped event", "event", truncate(name, 128))
+		}
+		r.seqs.dropLast()
+		return nil, nil
+	}
+	seq := r.seqs.delivered()
+	out := r.encode(serverMessage{Type: "event", Seq: &seq, Payload: payload})
+	if out == nil {
+		r.seqs.dropLast()
+		return nil, nil
+	}
+	r.lastSeq.Store(seq)
+	return out, nil
 }

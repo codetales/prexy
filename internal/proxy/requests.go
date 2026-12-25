@@ -1,10 +1,14 @@
 package proxy
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/coder/websocket"
 )
 
 // Request tracking. prexy remembers every request it passes to the upstream
@@ -109,4 +113,81 @@ func (p *proxyReplies) take(id string) bool {
 	}
 	delete(p.waiting, n)
 	return true
+}
+
+// rewriteRequest prefixes the request id, records the request as waiting for
+// its response, strips the cross-server fields of client.action, and checks
+// requests that create an SSH agent tunnel. If it answers a request itself,
+// it returns that response as reply. Messages it can't parse, or without an
+// id, go through unchanged, so the server reports the protocol error as it
+// would without prexy; no response to them can reach the client.
+//
+// Every request passed on is recorded, so one that can't be is not passed
+// on: past maxPendingRequests prexy answers with an error, and an id that
+// is still waiting ends the connection, as the server would. Two requests
+// with one id would leave it open which response answers which, and so
+// whether a client.action result gets filtered.
+func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(data, &m) != nil {
+		return data, nil, nil
+	}
+	var id, method string
+	if json.Unmarshal(m["id"], &id) != nil || id == "" {
+		return data, nil, nil
+	}
+	json.Unmarshal(m["method"], &method)
+	upID := clientIDPrefix + id
+	m["id"], _ = json.Marshal(upID)
+	kind := requestPlain
+	if method == "session.new_block" {
+		if p, ok := agentTunnelRequest(m["payload"]); ok {
+			if !r.up.cfg.Allows("ssh-agent") {
+				r.log.Warn("refused SSH agent forward", "upstream", r.up.cfg.Name)
+				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name)), nil
+			}
+			// The owner's local agent path is for display only; keep it private.
+			m["payload"] = p
+			kind = requestAgent
+		}
+	}
+	if method == "client.action" {
+		kind = requestAction
+		var p map[string]json.RawMessage
+		if json.Unmarshal(m["payload"], &p) == nil && (p["servers"] != nil || p["server"] != nil) {
+			delete(p, "servers")
+			delete(p, "server")
+			m["payload"], _ = json.Marshal(p)
+			r.log.Info("stripped cross-server fields from client.action", "upstream", r.up.cfg.Name)
+		}
+	}
+	if out, err = json.Marshal(m); err != nil {
+		return nil, r.localError(id, codeInternal, 500, "prexy could not pass the request on; nothing was done."), nil
+	}
+	switch err := r.reqs.add(upID, kind); err {
+	case nil:
+		return out, nil, nil
+	case errTooManyRequests:
+		r.log.Warn("refused a client request: too many wait for the upstream's response", "upstream", r.up.cfg.Name, "limit", maxPendingRequests, "method", truncate(method, 64))
+		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("prexy: %d requests are waiting for an answer from host %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
+	default:
+		r.log.Warn("closed the connection: the client reused the id of a request that waits for its response", "upstream", r.up.cfg.Name)
+		return nil, nil, &closeError{websocket.StatusProtocolError, "protocol error"}
+	}
+}
+
+// localError builds an error response to a client request prexy answers itself.
+func (r *relay) localError(id, code string, status int, message string) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"type": "response", "id": id, "seq": r.lastSeq.Load(),
+		"error": map[string]any{"code": code, "message": message, "status": status},
+	})
+	return b
+}
+
+// failResponse answers a client request, which the caller took from r.reqs,
+// whose response prexy can't pass on.
+func (r *relay) failResponse(upID string) []byte {
+	id := strings.TrimPrefix(upID, clientIDPrefix)
+	return r.localError(id, codeInternal, 502, fmt.Sprintf("prexy could not read the answer of host %q and dropped it.", r.up.cfg.Name))
 }
