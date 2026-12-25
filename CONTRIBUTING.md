@@ -20,8 +20,31 @@ The integration tests start real Rex servers. They need the `rex` binary on
 `PATH`, or its path in `PREXY_TEST_REX`, and are skipped without it. CI runs
 them on Linux.
 
-Before you open a pull request, run `mise run lint` and `mise run test`. A
-change to what prexy lets through needs a test that shows the refusal.
+Before you open a pull request, run `mise run lint` and `mise run test`.
+
+## Changing what prexy lets through
+
+- Read the [authorization invariants](docs/security.md#authorization-invariants)
+  first. A new permission, or a change to the relay, has to keep them.
+- A change to what prexy lets through needs a test that shows the refusal.
+- Protocol fixtures live in a directory named after the API revision,
+  `internal/proxy/testdata/rev31/`.
+- To move prexy to a newer Rex API revision, follow
+  [docs/protocol-upgrade.md](docs/protocol-upgrade.md).
+
+## Fuzzing
+
+`internal/proxy/fuzz_test.go` has six fuzz targets for what prexy reads from
+an upstream: `FuzzStrictJSON`, `FuzzClassifyEvent`, `FuzzFilterActionResult`,
+`FuzzFromServer`, `FuzzSessionSelectArgs` and `FuzzSeqMap`. `go test` runs
+their seeds as ordinary tests. To fuzz one:
+
+```sh
+go test -fuzz=FuzzFromServer -fuzztime=30s ./internal/proxy
+```
+
+Go fuzzes one target per run. If it finds a failing input, it writes it to
+`internal/proxy/testdata/fuzz/`; commit that file with the fix.
 
 ## Releasing
 
