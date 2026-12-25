@@ -89,9 +89,7 @@ func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage)
 			r.warn("removed malformed queued client action", "err", err)
 			continue
 		}
-		dctx, cancel := context.WithTimeout(ctx, decideTimeout)
-		v := r.up.auth.Decide(dctx, r.up.cfg, ActionRequest{Action: a.Action, Args: a.Args})
-		cancel()
+		v := r.up.auth.Decide(ctx, r.up.cfg, ActionRequest{Action: a.Action, Args: a.Args})
 		if !v.Allowed() {
 			r.warn("removed queued client action", v.logged("action", truncate(a.Action, 64), "code", v.Code, "reason", v.Message)...)
 			continue
