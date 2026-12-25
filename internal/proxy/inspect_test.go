@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -151,9 +152,47 @@ func TestInspectorFailsClosed(t *testing.T) {
 			if err == nil || ids != nil {
 				t.Fatalf("got %d sessions, %v", len(ids), err)
 			}
+			// It was reached, so it is not a host that is merely offline.
+			if errors.Is(err, ErrUnreachable) {
+				t.Errorf("error %q counts as unreachable", err)
+			}
 			if d := time.Since(start); d > 2*time.Second {
 				t.Errorf("the query took %v", d)
 			}
 		})
+	}
+}
+
+// Only a host prexy can't connect to counts as unreachable.
+func TestInspectorUnreachable(t *testing.T) {
+	gone := httptest.NewServer(http.NotFoundHandler())
+	addr := strings.TrimPrefix(gone.URL, "http://")
+	gone.Close()
+	for name, ep := range map[string]config.Endpoint{
+		"nothing listens": {Scheme: "http", Host: addr},
+		"no such socket":  {Scheme: "unix", Path: "/nonexistent/prexy-test.sock"},
+		"command fails":   {Scheme: "exec", Command: []string{"sh", "-c", "echo 'ssh: connect to host devbox: timed out' >&2; exit 255"}},
+		"not a Rex server": func() config.Endpoint {
+			srv := httptest.NewServer(http.NotFoundHandler())
+			t.Cleanup(srv.Close)
+			return config.Endpoint{Scheme: "http", Host: strings.TrimPrefix(srv.URL, "http://")}
+		}(),
+	} {
+		si := &serverInspector{servers: map[string]*rex.Server{"a": rex.NewServer(ep)}}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ids, err := si.Sessions(ctx, "a")
+		cancel()
+		if !errors.Is(err, ErrUnreachable) || ids != nil {
+			t.Errorf("%s: %d sessions, %v; want ErrUnreachable", name, len(ids), err)
+		}
+	}
+	// A host that hangs counts too, once the query's time is up.
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(func() { hang.CloseClientConnections(); hang.Close() })
+	si := &serverInspector{servers: map[string]*rex.Server{"a": rex.NewServer(config.Endpoint{Scheme: "http", Host: strings.TrimPrefix(hang.URL, "http://")})}}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := si.Sessions(ctx, "a"); !errors.Is(err, ErrUnreachable) {
+		t.Errorf("hanging host: %v; want ErrUnreachable", err)
 	}
 }

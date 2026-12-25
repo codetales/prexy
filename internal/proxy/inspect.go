@@ -41,7 +41,9 @@ func (si *serverInspector) withClient(ctx context.Context, upstream string, fn f
 	defer cancel()
 	conn, err := srv.DialControl(ctx, false)
 	if err != nil {
-		return err
+		// No connection: the host is off, asleep or unreachable, or its
+		// command failed. Past this point a server has answered.
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	c, err := rex.Handshake(ctx, conn, rex.Hello{
 		APIRevision: rex.APIRevision, APIMinRevision: rex.APIRevision,
