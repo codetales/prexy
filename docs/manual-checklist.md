@@ -4,11 +4,24 @@ The automated tests use a Go stand-in for Rex.app. Run this list once with the
 real app, and again after upgrading Rex. Run prexy with `-v` and keep its log
 open.
 
-Setup: one disposable remote server (call it `sandbox`) behind prexy, with
-`permissions = ["session.select"]`, added to Rex.app as
-`http://127.0.0.1:<port>`. Rex.app's Remote Control should be **on**. In a
-terminal on the sandbox, `rex clients` shows Rex.app's client ID; use it as
-`APP` below.
+Setup: one disposable remote server (call it `sandbox`) behind prexy, with a
+Unix-socket listener:
+
+```toml
+[[upstream]]
+name = "sandbox"
+listen = "~/.prexy/sandbox.sock"
+command = ["ssh", "-o", "BatchMode=yes", "sandbox", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
+permissions = ["session.select"]
+```
+
+Add it to Rex.app with the socket's absolute path as the endpoint. Rex.app's
+Remote Control should be **on**. In a terminal on the sandbox, `rex clients`
+shows Rex.app's client ID; use it as `APP` below.
+
+Items marked **(new)** cover behaviour that has not yet been tried with the
+real Rex.app. Record each result in [security.md](security.md), under
+"Observed with Rex.app", with the date and the versions of Rex.app and prexy.
 
 ## Basic compatibility
 
@@ -21,8 +34,8 @@ terminal on the sandbox, `rex clients` shows Rex.app's client ID; use it as
 ## Allowed action
 
 3. **Selecting a session.** `rex -C APP do session.select session_id=<a sandbox session>`
-   switches Rex.app to that session. Record whether Rex.app knew which server
-   the session belonged to.
+   switches Rex.app to that session. prexy logs `allowed client action`.
+   Record whether Rex.app knew which server the session belonged to.
 
 ## Refusals
 
@@ -36,8 +49,6 @@ terminal on the sandbox, `rex clients` shows Rex.app's client ID; use it as
    is refused.
 
 ## Things Rex.app is believed to allow with Remote Control off
-
-Record each result in `docs/threat-review.md`.
 
 7. **Server keybindings.** Add `rex.bind("ctrl+shift+u", "client.url.open", { url = "https://example.com" })`
    to the sandbox's `init.lua` and run `rex server reload`. Does pressing the
@@ -65,7 +76,105 @@ Record each result in `docs/threat-review.md`.
     `stripped cross-server fields from client.action` if Rex.app sends
     `servers`.
 14. **Reverse forwards.** `rex forward -R` from the sandbox fails, and prexy
-    logs `dropped event … connection_requested`.
-15. **Unexpected traffic.** Scan prexy's log for `dropped unknown message` or
-    `dropped event` lines you didn't cause. They point to protocol traffic the
-    allow lists don't know about.
+    logs `dropped event` with `connection_requested` in the event name.
+15. **Unexpected traffic.** Scan prexy's log for `dropped unknown message`,
+    `dropped malformed message` or `dropped event` lines you didn't cause.
+    They point to protocol traffic the allow lists don't know about.
+
+## Rebuilt messages and the HTTP edge (new)
+
+16. **Rebuilt welcome and envelopes.** prexy now sends Rex.app a welcome with
+    only the revision-31 fields it knows, and envelopes with only `type`,
+    `id`, `seq`, `payload` and `error`. Step 1 and step 2 passing is the
+    evidence. Use the app for a while: open and close sessions, tabs and
+    panes, rename a session, and watch for anything that stays stale or
+    fails without a line in prexy's log.
+17. **HTTP paths and content types.** prexy serves only `/api/control`,
+    `/api/data`, `/api/help` and `/llms.txt`, with content types it sets
+    itself, and answers `/llms.html` with 404. Does anything in Rex.app fail
+    to load, such as built-in help or API documentation for the host?
+18. **Browser headers.** Find out whether Rex.app sends `Origin` or a
+    `Sec-Fetch-*` header. Run `nc -l 127.0.0.1 47399`, add a host with the
+    endpoint `http://127.0.0.1:47399` in Rex.app, and read the request
+    headers `nc` prints. Remove the host afterwards.
+    - If none of them is sent, TCP listeners work with Rex.app.
+    - If one is sent, prexy answers Rex.app with 403 on a TCP listener, and
+      only Unix sockets work. Record which header.
+19. **TCP listener.** Add a second upstream for the sandbox with
+    `listen = "127.0.0.1:47312"` and add it to Rex.app as
+    `http://127.0.0.1:47312`. prexy logs the warning
+    `a TCP listener accepts every local user and process` at startup. Does
+    Rex.app connect? This confirms step 18. Remove the upstream afterwards.
+
+## Stopping and restarting (new)
+
+20. **Restart with Rex.app connected.** Run `prexy start` (or stop and start
+    `prexy run`). prexy drops its connections without a close frame. Rex.app
+    should show the host as disconnected, reconnect by itself once prexy is
+    back, and resume the same client: `rex clients` on the sandbox shows the
+    same ID, and running programs are untouched.
+21. **Stop.** After `prexy stop`, prexy's log has no
+    `connections were still open when prexy stopped` line.
+
+## Other hosts (new)
+
+Add a second proxied host, `other`, with `permissions = ["session.select"]`.
+
+22. **Another proxied host's session.** On the sandbox,
+    `rex -C APP do session.select session_id=<a session on other>` is
+    refused, with "that session is not a session of host "sandbox"".
+23. **A host that is off.** Stop `other`'s Rex server, or make it
+    unreachable, and wait more than 2 minutes. Repeat step 3. It is refused,
+    and the message names `other`. prexy's log line carries
+    `peers="other=cached(…)"` or `peers="other=unknown"`.
+24. **`may_be_offline`.** Set `may_be_offline = true` on `other`, restart
+    prexy, and repeat step 23. Step 3 now succeeds while `other` is off.
+
+## Limits (new)
+
+25. **Request concurrency.** Use Rex.app heavily for a while, with many
+    sessions and panes. prexy's log must not show
+    `refused a client request: too many wait for the upstream's response`.
+    If it does, Rex.app keeps more than 1024 requests waiting, and the limit
+    is too low.
+26. **More than 32 sessions with `ssh-agent`.** Give the sandbox
+    `permissions = ["session.select", "ssh-agent"]` and create 40 sessions.
+    - prexy logs `SSH agent forwarding: forwarder limit reached` with
+      `limit="per host"`.
+    - `ssh-add -l` works in the terminals of 32 sessions.
+    - Close a few sessions that have the agent. Within about 5 seconds, the
+      same number of waiting sessions get it.
+    - Rex.app stays responsive throughout.
+
+## Installation (new)
+
+27. **Homebrew.** On a Mac: `brew install codetales/tap/prexy`, write the
+    configuration, and run `prexy setup`. The `program:` line it prints
+    should be the path through `opt` (`…/opt/prexy/bin/prexy`), not through
+    `Cellar`. `prexy status` says `running`.
+28. **Upgrade.** After `brew upgrade prexy`, run `prexy start`. `prexy status`
+    says `running`, and the `listening` lines in the log are new. Rex.app
+    reconnects as in step 20.
+
+## Needs a misbehaving server (new)
+
+A real Rex server doesn't produce these, so they need a stub upstream that
+sends the message by hand. The tests in
+`internal/proxy/relay_wire_test.go` show the shapes. Each asks how Rex.app
+reacts, not whether prexy does its part, which the automated tests cover.
+
+29. **Local 502.** The stub answers a request with a response that has a
+    repeated key. prexy sends Rex.app an error response with code `internal`
+    and status 502. Does Rex.app show an error, retry, or carry on?
+30. **Local 409.** The stub never answers. After 1024 waiting requests prexy
+    answers with code `conflict` and status 409. How does Rex.app take it?
+31. **Close with 1002.** The stub sends a second `welcome`, or an event whose
+    `seq` doesn't rise. prexy closes with status 1002. Does Rex.app
+    reconnect, and how often?
+32. **Close with 1008.** The stub's `welcome` has `api_revision` 30. prexy
+    closes with status 1008 and a reason that names the revisions. Does
+    Rex.app show the reason? Does it keep retrying?
+33. **Conservative response `seq`.** After more than 1024 separate runs of
+    dropped events on one connection, the `seq` on a response to an old
+    request can be lower than the exact value. Does Rex.app's view stay
+    correct?
