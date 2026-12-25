@@ -92,17 +92,35 @@ type actionSpec struct {
 }
 
 // actions is the permission table. An action not listed here is never
-// performed for an upstream. Phase 2 adds entries here.
+// performed for an upstream. A new permission is a new entry here.
 var actions = map[string]actionSpec{
 	"session.select": {permission: "session.select", check: checkSessionSelect},
 }
+
+// The time one decision may take, and how it is shared out. The requester
+// and the other upstreams are untrusted and each has a part of its own, so
+// that none can use up the time prexy needs to ask another: a slow requester
+// leaves every other upstream its full time to answer. The parts for the
+// listings add up to less than the whole; the rest is for the session's
+// windows and blocks. A decision that is not made within the whole is a
+// refusal, whatever was found until then.
+const (
+	// decideTimeout bounds one authorization, including the queries it makes.
+	decideTimeout = 5 * time.Second
+	// ownTimeout bounds how long the requester may take to list its sessions.
+	ownTimeout = 2 * time.Second
+	// peerTimeout bounds how long each other upstream may take to list its
+	// sessions. They are asked at the same time.
+	peerTimeout = 2 * time.Second
+)
 
 // Authorizer decides whether an upstream may have the native client perform an action.
 type Authorizer struct {
 	upstreams []*config.Upstream
 	inspect   Inspector
-	// timeout bounds how long other upstreams may take to list their sessions.
-	peerTimeout time.Duration
+	// decideTimeout, ownTimeout and peerTimeout are the constants of the
+	// same names, except in tests.
+	decideTimeout, ownTimeout, peerTimeout time.Duration
 
 	now func() time.Time // time.Now, except in tests
 
@@ -112,19 +130,34 @@ type Authorizer struct {
 
 // NewAuthorizer builds an Authorizer over all configured upstreams.
 func NewAuthorizer(ups []*config.Upstream, inspect Inspector) *Authorizer {
-	return &Authorizer{upstreams: ups, inspect: inspect, peerTimeout: 2 * time.Second, now: time.Now, known: map[string]*inventory{}}
+	return &Authorizer{
+		upstreams: ups, inspect: inspect,
+		decideTimeout: decideTimeout, ownTimeout: ownTimeout, peerTimeout: peerTimeout,
+		now: time.Now, known: map[string]*inventory{},
+	}
 }
 
-// Decide authorizes one action request from upstream up.
+// Decide authorizes one action request from upstream up, within
+// decideTimeout or the time ctx leaves, whichever is less.
 func (a *Authorizer) Decide(ctx context.Context, up *config.Upstream, req ActionRequest) Verdict {
 	spec, ok := actions[req.Action]
 	if !ok || !up.Allows(spec.permission) {
 		return deny(codeRefused, "prexy does not permit host %q to perform %s on this computer; nothing was done.", up.Name, safeName(req.Action))
 	}
+	ctx, cancel := context.WithTimeout(ctx, a.decideTimeout)
+	defer cancel()
 	v := spec.check(ctx, a, up, req)
 	if !v.Allowed() && v.Code == "" {
 		// A check that returned no verdict has not approved anything.
 		return deny(codeInternal, "prexy could not decide on %s; nothing was done.", safeName(req.Action))
+	}
+	// Checked after every lookup: a decision that ran out of time is never
+	// an allow. A lookup that the time cut short may have answered with an
+	// error that reads like a host being offline, or not at all.
+	if v.Allowed() && ctx.Err() != nil {
+		late := deny(codeInternal, "prexy ran out of time deciding on %s; nothing was done.", safeName(req.Action))
+		late.Peers = v.Peers
+		return late
 	}
 	return v
 }
@@ -231,8 +264,8 @@ func checkSessionSelect(ctx context.Context, a *Authorizer, up *config.Upstream,
 // belong to upstream up and to no other upstream prexy knows. It allows
 // without arguments, which are the caller's to set.
 //
-// The session must be in the list upstream up gives now. For the other
-// upstreams, see checkPeers.
+// The session must be in the list upstream up gives now, within ownTimeout.
+// For the other upstreams, see checkPeers.
 func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req ActionRequest, sessionID, windowID string) Verdict {
 	if req.SessionID != "" && checkID(req.SessionID, "session") != nil ||
 		req.BlockID != "" && checkID(req.BlockID, "block") != nil {
@@ -241,7 +274,9 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 	if req.BlockID != "" && req.SessionID == "" {
 		return deny(codeBadRequest, "prexy: the request names a block without its session; nothing was done.")
 	}
-	own, err := a.listSessions(ctx, up.Name)
+	octx, cancel := context.WithTimeout(ctx, a.ownTimeout)
+	own, err := a.listSessions(octx, up.Name)
+	cancel()
 	if err != nil {
 		return deny(codeInternal, "prexy could not list the sessions of host %q; nothing was done.", up.Name)
 	}
@@ -295,7 +330,9 @@ const (
 	// listed its sessions. That is not an upstream without sessions.
 	peerUnknown
 	// peerInvalid: the upstream was reached and did not give a list prexy
-	// can use, such as a malformed or overlong one, or none in time.
+	// can use, such as a malformed or overlong one, or none in time. Or it
+	// was not reached and did not have its full time to answer: then
+	// nothing says that it is offline.
 	peerInvalid
 )
 
@@ -356,11 +393,26 @@ func (p peer) usable() (ok bool, why string) {
 	if errors.Is(p.err, errTooLong) {
 		return false, fmt.Sprintf("host %q lists more sessions than prexy checks (%d)", p.up.Name, maxListedIDs)
 	}
+	if errors.Is(p.err, errNoTime) {
+		return false, fmt.Sprintf("prexy ran out of time before host %q could list its sessions", p.up.Name)
+	}
 	return false, fmt.Sprintf("host %q did not give prexy a list of its sessions that it can use", p.up.Name)
 }
 
-// peers asks every upstream but self for its sessions, records the answers,
-// and returns what is now known of each.
+// errNoTime is the error of a peer that could not be reached while the
+// decision did not have peerTimeout left for it.
+var errNoTime = errors.New("the decision ran out of time")
+
+// peers asks every upstream but self for its sessions, at the same time and
+// each within peerTimeout, records the answers, and returns what is now known
+// of each.
+//
+// An upstream counts as unreachable, and so as one whose earlier listing may
+// do, only if it had the whole of peerTimeout to answer. When ctx had less
+// time than that left, or ended meanwhile, a failed connection says nothing
+// about the upstream: it is peerInvalid, which always refuses. Otherwise
+// whoever uses up the decision's time first, such as the requester, would
+// make every other upstream look offline.
 func (a *Authorizer) peers(ctx context.Context, self string) []peer {
 	var wg sync.WaitGroup
 	var peers []peer
@@ -368,6 +420,10 @@ func (a *Authorizer) peers(ctx context.Context, self string) []peer {
 		if u.Name != self {
 			peers = append(peers, peer{up: u})
 		}
+	}
+	inTime := ctx.Err() == nil
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < a.peerTimeout {
+		inTime = false
 	}
 	for i := range peers {
 		wg.Add(1)
@@ -383,6 +439,7 @@ func (a *Authorizer) peers(ctx context.Context, self string) []peer {
 		}(&peers[i])
 	}
 	wg.Wait()
+	inTime = inTime && ctx.Err() == nil
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -394,6 +451,8 @@ func (a *Authorizer) peers(ctx context.Context, self string) []peer {
 			p.state = peerLive
 		case !errors.Is(p.err, ErrUnreachable):
 			p.state = peerInvalid
+		case !inTime:
+			p.state, p.err = peerInvalid, errNoTime
 		case inv == nil:
 			p.state = peerUnknown
 		default:

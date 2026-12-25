@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,15 +23,65 @@ const (
 	blockB = "block:0193a1b2-0000-7000-8000-00000000002b"
 )
 
+// fakeInspector answers queries from maps. Like serverInspector it honours
+// the query's context, and reports a query whose time ran out before the
+// upstream answered the way a connection that timed out is reported: as
+// unreachable, which is the error a decision must not take for "offline".
 type fakeInspector struct {
 	sessions map[string][]string
 	windows  map[string][]string // by session
 	blocks   map[string][]string // by session
 	down     map[string]bool     // upstreams that can't be reached
 	broken   map[string]bool     // upstreams that are reached and give no usable answer
+
+	mu    sync.Mutex
+	slow  map[string]time.Duration // how long an upstream takes to answer a query
+	asked map[string]int           // session listings, by upstream
 }
 
-func (f *fakeInspector) Sessions(_ context.Context, up string) ([]string, error) {
+// wait takes as long as upstream up takes to answer, or fails when ctx ends first.
+func (f *fakeInspector) wait(ctx context.Context, up string) error {
+	f.mu.Lock()
+	d := f.slow[up]
+	f.mu.Unlock()
+	if ctx.Err() == nil && d == 0 {
+		return nil
+	}
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %v", ErrUnreachable, ctx.Err())
+	}
+}
+
+// setSlow makes upstream up take d to answer each query from now on.
+func (f *fakeInspector) setSlow(up string, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.slow == nil {
+		f.slow = map[string]time.Duration{}
+	}
+	f.slow[up] = d
+}
+
+// listings reports how often upstream up was asked for its sessions.
+func (f *fakeInspector) listings(up string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asked[up]
+}
+
+func (f *fakeInspector) Sessions(ctx context.Context, up string) ([]string, error) {
+	f.mu.Lock()
+	if f.asked == nil {
+		f.asked = map[string]int{}
+	}
+	f.asked[up]++
+	f.mu.Unlock()
+	if err := f.wait(ctx, up); err != nil {
+		return nil, err
+	}
 	if f.down[up] {
 		return nil, fmt.Errorf("%w: connection refused", ErrUnreachable)
 	}
@@ -39,10 +90,16 @@ func (f *fakeInspector) Sessions(_ context.Context, up string) ([]string, error)
 	}
 	return f.sessions[up], nil
 }
-func (f *fakeInspector) Windows(_ context.Context, up, s string) ([]string, error) {
+func (f *fakeInspector) Windows(ctx context.Context, up, s string) ([]string, error) {
+	if err := f.wait(ctx, up); err != nil {
+		return nil, err
+	}
 	return f.windows[s], nil
 }
-func (f *fakeInspector) Blocks(_ context.Context, up, s string) ([]string, error) {
+func (f *fakeInspector) Blocks(ctx context.Context, up, s string) ([]string, error) {
+	if err := f.wait(ctx, up); err != nil {
+		return nil, err
+	}
 	return f.blocks[s], nil
 }
 
@@ -141,6 +198,179 @@ func TestDecideRequesterUnreachable(t *testing.T) {
 	if v.Code != codeInternal {
 		t.Fatalf("got %+v, want internal", v)
 	}
+}
+
+// newTimedAuth is newTestAuth with short time limits, in the proportions of
+// the real ones: the two listings together take less than the whole.
+func newTimedAuth(t *testing.T) (*Authorizer, *config.Upstream, *fakeInspector) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	auth.decideTimeout, auth.ownTimeout, auth.peerTimeout = 500*time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
+	return auth, up, fi
+}
+
+func TestDecideTimeBudgets(t *testing.T) {
+	if ownTimeout+peerTimeout >= decideTimeout {
+		t.Fatalf("the requester (%v) and the other hosts (%v) leave nothing of the decision's time (%v)", ownTimeout, peerTimeout, decideTimeout)
+	}
+}
+
+// A decision that ran out of time is a refusal, whatever prexy knew: the
+// lookups it needed were cut short, and a lookup that is cut short looks
+// like a host that is offline.
+func TestDecideOutOfTimeRefuses(t *testing.T) {
+	for _, mayBeOffline := range []bool{false, true} {
+		for name, expire := range map[string]func() (context.Context, context.CancelFunc){
+			"canceled": func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx, cancel
+			},
+			"expired": func() (context.Context, context.CancelFunc) {
+				return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			},
+			"too short for the other host": func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.Background(), 150*time.Millisecond)
+			},
+		} {
+			auth, up, fi := newTimedAuth(t)
+			auth.upstreams[1].MayBeOffline = mayBeOffline
+			// An earlier decision listed host b, so its sessions are cached.
+			if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() {
+				t.Fatalf("first decide: %+v", v)
+			}
+			// Host b can't be reached now, which alone would let the cache do.
+			fi.down["b"] = true
+			ctx, cancel := expire()
+			v := auth.Decide(ctx, up, selectSession(sessA))
+			cancel()
+			if v.Allowed() || !strings.HasSuffix(v.Message, "nothing was done.") {
+				t.Errorf("%s, may be offline %v: %+v, want a refusal", name, mayBeOffline, v)
+			}
+		}
+	}
+}
+
+// A requester that is slow to list its own sessions does not take the other
+// hosts' time: each of them still has all of its own, is asked, and its
+// answer counts. This is what keeps a host from claiming another host's
+// session by stalling until the others look offline.
+func TestDecideSlowRequesterLeavesPeersTheirTime(t *testing.T) {
+	for _, mayBeOffline := range []bool{false, true} {
+		// Host a claims a session that host b has made since it was last
+		// listed, if it ever was.
+		claim := func() (*Authorizer, *config.Upstream, *fakeInspector) {
+			auth, up, fi := newTimedAuth(t)
+			auth.upstreams[1].MayBeOffline = mayBeOffline
+			if !mayBeOffline {
+				fi.sessions["b"] = nil
+				if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() {
+					t.Fatalf("first decide: %+v", v)
+				}
+				fi.sessions["b"] = []string{sessB}
+			}
+			fi.sessions["a"] = append(fi.sessions["a"], sessB)
+			fi.setSlow("b", auth.peerTimeout-50*time.Millisecond) // host b takes most of its time
+			return auth, up, fi
+		}
+		// Host a answers just within its time.
+		auth, up, fi := claim()
+		fi.setSlow("a", auth.ownTimeout-50*time.Millisecond)
+		asked := fi.listings("b")
+		v := auth.Decide(context.Background(), up, selectSession(sessB))
+		if v.Allowed() || v.Code != codeRefused || v.Peers != "b=live" {
+			t.Errorf("may be offline %v: %+v, want refused with host b asked", mayBeOffline, v)
+		}
+		if fi.listings("b") != asked+1 {
+			t.Errorf("may be offline %v: host b was not asked for its sessions", mayBeOffline)
+		}
+		// A requester that takes longer than its time is refused, whether
+		// it answers just before the decision's time is up, which would
+		// leave host b none, or after.
+		for _, d := range []time.Duration{auth.ownTimeout + 50*time.Millisecond, auth.decideTimeout - 50*time.Millisecond, auth.decideTimeout + 50*time.Millisecond} {
+			auth, up, fi := claim()
+			fi.setSlow("a", d)
+			if v := auth.Decide(context.Background(), up, selectSession(sessB)); v.Allowed() {
+				t.Errorf("may be offline %v, requester takes %v: %+v, want a refusal", mayBeOffline, d, v)
+			}
+		}
+	}
+}
+
+// Another host that doesn't answer within its time counts as unreachable,
+// as it did have that time: prexy then goes by what it listed before, and
+// the decision still ends within its own time.
+func TestDecidePeerStalls(t *testing.T) {
+	for _, tt := range []struct {
+		name                 string
+		listed, mayBeOffline bool
+		allowed              bool
+		peers                string
+	}{
+		{"listed before", true, false, true, "b=cached(0s)"},
+		{"never listed", false, false, false, "b=unknown"},
+		{"never listed, may be offline", false, true, true, "b=unknown"},
+	} {
+		auth, up, fi := newTimedAuth(t)
+		auth.upstreams[1].MayBeOffline = tt.mayBeOffline
+		if tt.listed {
+			auth.Decide(context.Background(), up, selectSession(sessA))
+		}
+		fi.setSlow("b", time.Minute)
+		start := time.Now()
+		v := auth.Decide(context.Background(), up, selectSession(sessA))
+		if v.Allowed() != tt.allowed || v.Peers != tt.peers {
+			t.Errorf("%s: %+v, want allowed %v with peers %s", tt.name, v, tt.allowed, tt.peers)
+		}
+		if d := time.Since(start); d > auth.decideTimeout {
+			t.Errorf("%s: the decision took %v", tt.name, d)
+		}
+		// What it listed before still counts against the requester.
+		fi.sessions["a"] = append(fi.sessions["a"], sessB)
+		if v := auth.Decide(context.Background(), up, selectSession(sessB)); tt.listed && v.Code != codeRefused {
+			t.Errorf("%s: host b's session: %+v, want refused", tt.name, v)
+		}
+	}
+}
+
+// The lookups after the listings count too: when the session's windows
+// can't be read within the decision's time, it is a refusal.
+func TestDecideSlowWindowsRefused(t *testing.T) {
+	auth, up, fi := newTimedAuth(t)
+	slow := &slowWindows{fakeInspector: fi, delay: auth.decideTimeout}
+	auth.inspect = slow
+	start := time.Now()
+	v := auth.Decide(context.Background(), up, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `","window_id":"` + winA + `"}`)})
+	if v.Allowed() || !strings.HasSuffix(v.Message, "nothing was done.") {
+		t.Fatalf("%+v, want a refusal", v)
+	}
+	if d := time.Since(start); d > 2*auth.decideTimeout {
+		t.Errorf("the decision took %v", d)
+	}
+	// An Inspector that answers after the time is up, without an error, is
+	// refused just the same: the check comes after every lookup.
+	slow.ignoreContext = true
+	if v := auth.Decide(context.Background(), up, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `","window_id":"` + winA + `"}`)}); v.Allowed() || v.Code != codeInternal {
+		t.Fatalf("answer after the time was up: %+v, want internal", v)
+	}
+}
+
+// slowWindows is a fakeInspector whose Windows takes delay.
+type slowWindows struct {
+	*fakeInspector
+	delay         time.Duration
+	ignoreContext bool
+}
+
+func (s *slowWindows) Windows(ctx context.Context, up, session string) ([]string, error) {
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		if !s.ignoreContext {
+			return nil, ctx.Err()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return s.windows[session], nil
 }
 
 // Only an explicit approval allows: a Verdict nobody decided on denies.

@@ -3,7 +3,6 @@ package proxy
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/coder/websocket"
 )
@@ -12,9 +11,6 @@ import (
 // client to act. client_perform_requested is authorized and rebuilt, and
 // client_call_requested is refused. Whatever prexy does not deliver it
 // answers itself with client.reply, so the requester doesn't wait.
-
-// decideTimeout bounds one authorization, including the queries it makes.
-const decideTimeout = 5 * time.Second
 
 // performEvent is the payload of client_perform_requested. An allowed
 // request is rebuilt from it for the client, with the arguments prexy checked.
@@ -58,9 +54,7 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 		return nil
 	}
 	p := ev.Payload
-	dctx, cancel := context.WithTimeout(ctx, decideTimeout)
-	v := r.up.auth.Decide(dctx, r.up.cfg, ActionRequest{Action: p.Action, Args: p.Args, SessionID: p.SessionID, BlockID: p.BlockID})
-	cancel()
+	v := r.up.auth.Decide(ctx, r.up.cfg, ActionRequest{Action: p.Action, Args: p.Args, SessionID: p.SessionID, BlockID: p.BlockID})
 	attrs := []any{
 		"action", truncate(p.Action, 64), "origin", truncate(p.Origin, 64),
 		"requester", truncate(who.ClientID, 128), "requester_name", truncate(who.Info.Name, 128),
