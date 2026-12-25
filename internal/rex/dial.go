@@ -5,6 +5,7 @@ package rex
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -62,8 +63,13 @@ func NewServer(ep config.Endpoint) *Server {
 	return &Server{BaseURL: u, Transport: t}
 }
 
+// errRedirect refuses a redirect from the server.
+var errRedirect = errors.New("rex: the server answered with a redirect, which is not followed")
+
 // DialControl opens a control WebSocket to the server. compress selects
-// permessage-deflate without context takeover.
+// permessage-deflate without context takeover. A redirect fails the dial: the
+// server is untrusted, and following one would let it point this machine at
+// another destination, such as a service only reachable from here.
 func (s *Server) DialControl(ctx context.Context, compress bool) (*websocket.Conn, error) {
 	u := *s.BaseURL
 	u.Path = "/api/control"
@@ -77,7 +83,10 @@ func (s *Server) DialControl(ctx context.Context, compress bool) (*websocket.Con
 		mode = websocket.CompressionNoContextTakeover
 	}
 	c, _, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
-		HTTPClient:           &http.Client{Transport: s.Transport},
+		HTTPClient: &http.Client{
+			Transport:     s.Transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect },
+		},
 		Subprotocols:         []string{ControlSubprotocol},
 		CompressionMode:      mode,
 		CompressionThreshold: 512, // never compress the hello, which can carry a secret
