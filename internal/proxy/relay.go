@@ -30,6 +30,8 @@ type relay struct {
 	clientID atomic.Value
 	// lastSeq is the seq of the last event sent to the client, for responses prexy makes itself.
 	lastSeq atomic.Int64
+	// claims are the blocks the client asked to own on this connection.
+	claims blockClaims
 
 	// Server-to-client state, touched only by serverToClient.
 	seqs    seqMap       // translates the upstream's seqs to the client's

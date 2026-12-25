@@ -30,10 +30,12 @@ func agentTunnelRequest(payload json.RawMessage) (json.RawMessage, bool) {
 }
 
 // noteOwnerChange follows a block_owner_changed event. When this client
-// becomes the owner of an SSH agent tunnel created through prexy, such as a
-// forwarder that reconnected as a new client and claimed its tunnel again with
-// session.own_block, the tunnel's connection requests are allowed for it too.
-// It returns false for an event it can't read, which is then dropped.
+// becomes the owner of an SSH agent tunnel created through prexy that it
+// claimed on this connection with session.own_block, as a forwarder does
+// that reconnected as a new client, the tunnel's connection requests are
+// allowed for it too. The event alone is not enough: the upstream sends it,
+// and could name a client that never asked for the tunnel. It returns false
+// for an event it can't read, which is then dropped.
 func (r *relay) noteOwnerChange(payload json.RawMessage) bool {
 	var ev struct {
 		Payload struct {
@@ -53,7 +55,7 @@ func (r *relay) noteOwnerChange(payload json.RawMessage) bool {
 	if me == "" || p.Owner != me || !r.up.cfg.Allows("ssh-agent") {
 		return true
 	}
-	if !r.up.agentBlocks.has(me, p.BlockID) && r.up.agentBlocks.adopt(me, p.BlockID) {
+	if r.claims.has(p.BlockID) && !r.up.agentBlocks.has(me, p.BlockID) && r.up.agentBlocks.adopt(me, p.BlockID) {
 		// The upstream decides how often a tunnel changes hands.
 		r.note("SSH agent forward taken over", "block", truncate(p.BlockID, maxTunnelIDLen), "client", me)
 	}

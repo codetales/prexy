@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/json"
 	"slices"
 	"sync"
 )
@@ -18,6 +19,13 @@ const (
 	// maxTunnelIDLen is the longest client or block ID remembered, the same
 	// length checkID allows.
 	maxTunnelIDLen = 128
+	// maxOtherBlocks is how many blocks created through prexy as something
+	// other than an agent tunnel are remembered. It is as many blocks as a
+	// Rex server holds by default.
+	maxOtherBlocks = 1024
+	// maxClaimedBlocks is how many blocks one connection is remembered to
+	// have claimed with session.own_block. A forwarder claims one.
+	maxClaimedBlocks = 64
 )
 
 // agentBlocks remembers the SSH agent tunnels created through prexy and, for
@@ -27,6 +35,11 @@ const (
 // its tunnel again with session.own_block, and adopt carries the tunnel over
 // to it.
 //
+// Tunnels are kept by client ID and not by connection, because a resumed
+// client is a new connection with the old ID that sends nothing prexy could
+// go by. The upstream issues client IDs too, so it decides which of a host's
+// connections count as a tunnel's client; see docs/security.md.
+//
 // Nothing tells prexy that a tunnel is gone, so entries are bounded by number
 // instead of age: a forward can stay up, unused, for days. Past
 // maxAgentTunnels the tunnel created or adopted longest ago is forgotten, and
@@ -34,22 +47,57 @@ const (
 // create new tunnels, so the tunnels in use are the newest ones. A forgotten
 // tunnel is one prexy didn't create: its connection requests are dropped and
 // it can't be adopted, until its forwarder creates a new one.
+//
+// The upstream issues the IDs, so it can answer the request for an agent
+// tunnel with the ID of another block, such as a port forward the same
+// client made, whose connection requests would then pass. The blocks created
+// through prexy as something else are therefore remembered too, the newest
+// maxOtherBlocks, and a block is only ever one or the other.
 type agentBlocks struct {
 	mu      sync.Mutex
 	clients map[string][]string // tunnel block ID -> its clients, oldest first
 	order   []string            // tunnel block IDs, the first to forget first
+	others  map[string]bool     // blocks created as something other than an agent tunnel
+	oldest  []string            // those blocks, the first to forget first
 }
 
 // add records block as an agent tunnel that client created through prexy,
 // and reports whether it did. An empty or overlong ID is not recorded, and
-// so never matched by has: the tunnel is not owned.
+// so never matched by has: the tunnel is not owned. Neither is a block that
+// was created as something else.
 func (a *agentBlocks) add(client, block string) bool {
 	if client == "" || block == "" || len(client) > maxTunnelIDLen || len(block) > maxTunnelIDLen {
 		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.others[block] {
+		return false
+	}
 	a.addLocked(client, block)
+	return true
+}
+
+// addOther records block as one created through prexy that is not an agent
+// tunnel, and reports false if it is known as an agent tunnel.
+func (a *agentBlocks) addOther(block string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, tunnel := a.clients[block]; tunnel {
+		return false
+	}
+	if block == "" || len(block) > maxTunnelIDLen || a.others[block] {
+		return true
+	}
+	if a.others == nil {
+		a.others = map[string]bool{}
+	}
+	if len(a.oldest) >= maxOtherBlocks {
+		delete(a.others, a.oldest[0])
+		a.oldest = slices.Delete(a.oldest, 0, 1)
+	}
+	a.others[block] = true
+	a.oldest = append(a.oldest, block)
 	return true
 }
 
@@ -89,4 +137,40 @@ func (a *agentBlocks) has(client, block string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return client != "" && slices.Contains(a.clients[block], client)
+}
+
+// blockClaims remembers the blocks one connection claimed with
+// session.own_block, the newest maxClaimedBlocks. The zero value is ready to
+// use.
+type blockClaims struct {
+	mu     sync.Mutex
+	blocks []string // oldest first
+}
+
+// add records the blocks a session.own_block payload names. A request that
+// names none claims every block of a session, which is not remembered: a
+// forwarder names its tunnel.
+func (c *blockClaims) add(payload json.RawMessage) {
+	var p struct {
+		BlockIDs []string `json:"block_ids"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, id := range p.BlockIDs[max(0, len(p.BlockIDs)-maxClaimedBlocks):] {
+		if checkID(id, "block") != nil || slices.Contains(c.blocks, id) {
+			continue
+		}
+		if c.blocks = append(c.blocks, id); len(c.blocks) > maxClaimedBlocks {
+			c.blocks = slices.Delete(c.blocks, 0, 1)
+		}
+	}
+}
+
+func (c *blockClaims) has(block string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Contains(c.blocks, block)
 }
