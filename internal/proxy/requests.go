@@ -44,6 +44,7 @@ const (
 	requestPlain  requestKind = iota + 1 // nothing more
 	requestAction                        // client.action: its client_actions are filtered
 	requestAgent                         // creates an SSH agent tunnel: its block is recorded
+	requestBlock                         // creates another block: recorded as not an agent tunnel
 )
 
 var (
@@ -116,8 +117,9 @@ func (p *proxyReplies) take(id string) bool {
 }
 
 // rewriteRequest prefixes the request id, records the request as waiting for
-// its response, strips the cross-server fields of client.action, and checks
-// requests that create an SSH agent tunnel. If it answers a request itself,
+// its response, strips the cross-server fields of client.action, checks
+// requests that create an SSH agent tunnel, and notes the blocks the client
+// claims. If it answers a request itself,
 // it returns that response as reply. Messages it can't parse, or without an
 // id, go through unchanged, so the server reports the protocol error as it
 // would without prexy; no response to them can reach the client.
@@ -140,7 +142,11 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 	upID := clientIDPrefix + id
 	m["id"], _ = json.Marshal(upID)
 	kind := requestPlain
+	if method == "session.own_block" {
+		r.claims.add(m["payload"])
+	}
 	if method == "session.new_block" {
+		kind = requestBlock
 		if p, ok := agentTunnelRequest(m["payload"]); ok {
 			if !r.up.cfg.Allows("ssh-agent") {
 				r.warn("refused SSH agent forward")

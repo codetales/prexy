@@ -43,11 +43,24 @@ func (r *relay) response(ctx context.Context, m *serverMessage) []byte {
 			return r.failResponse(upID)
 		}
 		if !r.up.agentBlocks.add(r.me(), p.BlockID) {
-			// Without a client ID from the welcome there is no one to serve it for.
+			// Without a client ID from the welcome there is no one to serve
+			// it for, and a block the upstream gave out before, for a
+			// request that created something else, is not an agent tunnel.
 			r.warn("dropped answer to an SSH agent forward: prexy could not record the tunnel", "block", p.BlockID, "client", truncate(r.me(), 64))
 			return r.failResponse(upID)
 		}
 		r.note("SSH agent forward created", "block", p.BlockID, "client", r.me())
+	}
+	if kind == requestBlock && !m.failed() && m.Payload != nil {
+		// Remember the block as not an agent tunnel. One that is known as
+		// an agent tunnel can't also be what this request created.
+		var p struct {
+			BlockID string `json:"block_id"`
+		}
+		if err := decode(m.Payload, &p); err != nil || !r.up.agentBlocks.addOther(p.BlockID) {
+			r.warn("dropped answer to a new block: it is malformed or names an SSH agent forward", "block", truncate(p.BlockID, maxTunnelIDLen))
+			return r.failResponse(upID)
+		}
 	}
 	if kind == requestAction && m.Payload != nil {
 		if m.Payload = r.filterActionResult(ctx, m.Payload); m.Payload == nil {
