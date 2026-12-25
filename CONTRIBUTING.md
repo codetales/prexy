@@ -27,6 +27,11 @@ Before you open a pull request, run `mise run lint` and `mise run test`.
 - Read the [authorization invariants](docs/security.md#authorization-invariants)
   first. A new permission, or a change to the relay, has to keep them.
 - A change to what prexy lets through needs a test that shows the refusal.
+- A check makes its lookups with the context `Decide` gives it. A decision
+  that runs out of time is a refusal, and so is reaching any other limit.
+- A log line whose frequency an upstream decides goes through a log limiter
+  (`warn` and `note` in `internal/proxy/relay.go`), or says in a comment
+  what bounds it.
 - Protocol fixtures live in a directory named after the API revision,
   `internal/proxy/testdata/rev31/`.
 - To move prexy to a newer Rex API revision, follow

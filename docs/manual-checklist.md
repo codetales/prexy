@@ -99,7 +99,8 @@ real Rex.app. Record each result in [security.md](security.md), under
     headers `nc` prints. Remove the host afterwards.
     - If none of them is sent, TCP listeners work with Rex.app.
     - If one is sent, prexy answers Rex.app with 403 on a TCP listener, and
-      only Unix sockets work. Record which header.
+      only Unix sockets work. Record which header. prexy's log names it
+      too, in a `refused a request` line with `status=403`.
 19. **TCP listener.** Add a second upstream for the sandbox with
     `listen = "127.0.0.1:47312"` and add it to Rex.app as
     `http://127.0.0.1:47312`. prexy logs the warning

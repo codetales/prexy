@@ -33,19 +33,21 @@ from documentation; [manual-checklist.md](manual-checklist.md) confirms it.
 | Mechanism | Risk | prexy |
 | --- | --- | --- |
 | `client_perform_requested`, from `client.perform`, `rex do` or `rex open` | Any process on the server can have Rex.app run any of its ~230 actions with any arguments, including settings and opening URLs or files. The envelope `session_id`/`block_id` is not checked by the server. | Default deny per host. `session.select` is allowed only when permitted, with exact arguments, and only for the requesting server's own sessions, windows and blocks. The client gets the request rebuilt from the checked values. |
-| `client_actions` in a `client.action` result (`rex.client.queue`) | A key bound to a server Lua action returns arbitrary client actions to run. | Filtered with the same policy. The result is rebuilt with only the allowed entries. |
+| `client_actions` in a `client.action` result (`rex.client.queue`) | A key bound to a server Lua action returns arbitrary client actions to run. | Filtered with the same policy. The result is rebuilt with only the allowed entries. Only the first 16 are checked; the rest are removed. |
 | `client_call_requested` | A Lua action makes your client call any method on another server you're connected to. | Refused. `servers`/`server` are stripped from `client.action`, so the server never learns of other servers. |
-| Tunnel `connection_requested` | Makes your client open local connections, for reverse forwards and ssh-agent forwarding. Block ownership can be steered to your client. | Dropped, except on hosts with `"ssh-agent"`, for SSH agent tunnels the requesting client created through prexy or took over, addressed to that client. Reverse forwards stay blocked. |
+| Tunnel `connection_requested` | Makes your client open local connections, for reverse forwards and ssh-agent forwarding. Block ownership can be steered to your client. | Dropped, except on hosts with `"ssh-agent"`, for SSH agent tunnels the requesting client created through prexy or took over, addressed to that client. Taking over needs the client's own `session.own_block` for that tunnel, not only the server's `block_owner_changed`. A block created through prexy as something else is never an agent tunnel, whatever ID the server answers with. Reverse forwards stay blocked. |
 | `carriers` in the welcome | Points the client at another port (QUIC) that bypasses prexy. | The welcome is rebuilt from the revision-31 fields without `carriers` and `features`. Unknown fields are not copied. |
 | Unknown message, event, session-event and block-event types | New client-execution mechanisms. | Dropped (fail closed). Nothing is forwarded before a valid welcome at revision 31, so the server only sends revision-31 shapes. |
 | Ambiguous JSON | The server passes `client.perform` arguments on byte for byte, so any process on it can send a key twice, or in another case. A client that reads the first key where prexy read the last would act on a value prexy never checked. | Every message from the server is read strictly: a repeated key at any depth, or a key that differs only in case from a field prexy reads, makes the message unreadable. Unreadable requests are refused with `bad_request`, unreadable responses are replaced by a local error, the rest is dropped. |
 | Cross-host confusion | Session IDs don't say which server they belong to, so server A could name server B's session. | Checked live against the requester and against every other configured upstream. When prexy can't tell whose a session is, it refuses. See [Host isolation](#host-isolation). |
+| Stalling | A server that claims another server's session could hold back its own answers, or never finish closing prexy's query connection, until the decision's time is nearly up. The other servers' connections then fail for lack of time, which looks as if they were offline. | The requester and every other upstream each have 2 seconds of their own out of the decision's 5. An upstream counts as unreachable only if it had all of its 2 seconds. A decision that is out of time is refused. prexy never waits for a server to finish closing one of its own connections. |
 | Unsolicited and repeated responses | A response the client isn't waiting for, or a second answer to one request, could be taken for the result of another. | A response is delivered only to a waiting request, once. A request id the client reuses while it waits closes the connection. |
 | Sequence numbers | Dropped events would show as gaps, and a forged `seq` could make the client skip an event. | prexy numbers the events it delivers itself. A server `seq` that doesn't rise closes the connection. A response's `seq` is translated, and is never too high. |
 | Redirects | A redirect could point prexy, or the client, at a destination the server chose, such as a service only reachable from your Mac. | Never followed on control connections, never relayed on the other paths (502). |
-| Requests from web pages | A browser page could open a connection to `127.0.0.1`, and server-controlled content could run under prexy's loopback origin. | On TCP listeners prexy rejects non-loopback `Host` headers (DNS rebinding) and any request with `Origin` or a `Sec-Fetch-*` header, on every path, before contacting the server. Only `/api/control`, `/api/data`, `/api/help` and `/llms.txt` are served. No server header is relayed, the content type is prexy's, cookies are removed in both directions, and every response is marked inert (`nosniff`, a sandboxing CSP, `Cross-Origin-Resource-Policy: same-origin`, `no-store`). Unix-socket listeners can't be reached by a browser. |
-| Resource use | The server decides how many messages, sessions, IDs and tunnels prexy sees, and so how much it stores, logs and runs. | Everything a server can grow is bounded; the README's Limits table lists the bounds. Reaching one refuses, drops or closes. |
-| Shutdown | A stopped prexy that left relayed connections open would leave a path with nothing checking it. | Stopping drops every client and server connection, without a close frame, and waits up to 5 seconds for them. |
+| Requests from web pages | A browser page could open a connection to `127.0.0.1`, and server-controlled content could run under prexy's loopback origin. | On TCP listeners prexy rejects non-loopback `Host` headers (DNS rebinding) and any request with `Origin` or a `Sec-Fetch-*` header, on every path, before contacting the server. Only `/api/control`, `/api/data`, `/api/help` and `/llms.txt` are served, and `/api/control` only as a WebSocket handshake for the control protocol: anything else is answered without contacting the server. Each refusal is logged with its reason, rate-limited. No server header is relayed, the content type is prexy's, cookies are removed in both directions, and every response is marked inert (`nosniff`, a sandboxing CSP, `Cross-Origin-Resource-Policy: same-origin`, `no-store`). Unix-socket listeners can't be reached by a browser. |
+| Resource use | The server decides how many messages, sessions, IDs and tunnels prexy sees, and so how much it stores, logs and runs. | Everything a server can grow is bounded; the README's Limits table lists the bounds. That includes the decisions a server can ask for (32 at once, then one per second), the messages on prexy's own connections (1 MiB), and every log line a server can cause. Reaching a bound refuses, drops or closes. |
+| Shutdown | A stopped prexy that left relayed connections open would leave a path with nothing checking it. | Stopping drops every client and server connection, without a close frame, and waits up to 5 seconds for them. A listener that fails stops prexy the same way, and prexy exits with an error so that launchd starts it again. |
+| Local socket | A Unix socket that is open to other users for a moment after it is created, or whose mode is changed through a link, lets another local user in. | The socket is created with mode 0600, under a file mode creation mask, and its mode is checked without following links. prexy warns if other users can write to the socket's directory. |
 
 ## Authorization invariants
 
@@ -73,31 +75,47 @@ change to the relay, has to keep them. Each names where it lives.
    too long or a query that fails ends in a refusal, a drop or a closed
    connection. Forgetting something must not make it look absent: see
    `incompleteUntil` in `policy.go`.
+6. **A decision that ran out of time is a refusal.** `Decide` bounds every
+   decision (5 seconds) and checks the time after the last lookup: when it is
+   up, the verdict is a refusal, whatever the lookups returned. A lookup that
+   was cut short looks like a host that is offline, or like an empty answer.
+   A new check must make its lookups with the context `Decide` gives it.
+7. **Each host answers on its own time.** The requester has 2 seconds to list
+   its sessions, and every other host 2 seconds of its own. A host counts as
+   unreachable only if it had all of that time (`peers` in `policy.go`).
+   Otherwise the host that answers slowest, or the requester, would decide
+   how the others are judged. prexy never waits for a host to finish closing
+   one of prexy's own connections.
+8. **Decisions are rationed.** A host gets 32 decisions that ask the hosts
+   at once, and one more per second. Past that, and past the first 16
+   actions queued in one `client.action` result, prexy refuses or removes
+   without asking. Nothing is cached to save queries: a decision that is
+   made asks every host anew.
 
 ### Reading and rebuilding
 
-6. **Strict reading.** Every control message from a server is read with
+9. **Strict reading.** Every control message from a server is read with
    `decodeMessage` (`strictjson.go`): the same key twice in any object, at
    any depth, or a key that differs only in case from a field prexy reads,
    is an error. The answers to prexy's own queries, and what the SSH agent
    watcher reads, are held to the same rule.
-7. **The client only receives messages prexy built.** The envelope is rebuilt
-   from `type`, `id`, `seq`, `payload` and `error`. The welcome is rebuilt
-   from an allow list of revision-31 fields. An allowed direct action is
-   rebuilt with `Verdict.Args`, which the check encoded from the values it
-   validated, never with the server's bytes. A `client.action` result is
-   rebuilt with only the allowed queued actions, each as `action` and the
-   checked `args`. Payloads prexy has no rule about (an allowed event, the
-   result of an ordinary request) pass as the server's JSON after the check
-   in invariant 6.
-8. **A new permission's check returns the arguments to deliver.** It must
-   build them from parsed values with `allow(...)`. It must not pass through
-   an argument it did not validate.
-9. **Unknown types are dropped.** Message types, event types, session-event
-   types and block-event types that are not on the allow lists in
-   `events.go` don't reach the client. A dropped request to the client is
-   answered with `client.reply`, so that the requester doesn't wait.
-10. **Nothing before the welcome.** The server's first message must be a
+10. **The client only receives messages prexy built.** The envelope is rebuilt
+    from `type`, `id`, `seq`, `payload` and `error`. The welcome is rebuilt
+    from an allow list of revision-31 fields. An allowed direct action is
+    rebuilt with `Verdict.Args`, which the check encoded from the values it
+    validated, never with the server's bytes. A `client.action` result is
+    rebuilt with only the allowed queued actions, each as `action` and the
+    checked `args`. Payloads prexy has no rule about (an allowed event, the
+    result of an ordinary request) pass as the server's JSON after the check
+    in invariant 9.
+11. **A new permission's check returns the arguments to deliver.** It must
+    build them from parsed values with `allow(...)`. It must not pass through
+    an argument it did not validate.
+12. **Unknown types are dropped.** Message types, event types, session-event
+    types and block-event types that are not on the allow lists in
+    `events.go` don't reach the client. A dropped request to the client is
+    answered with `client.reply`, so that the requester doesn't wait.
+13. **Nothing before the welcome.** The server's first message must be a
     valid `welcome` with protocol `rex.control.v1` and `api_revision` 31, and
     it must be the only one. Until then nothing is forwarded. prexy's own
     connections (the inspector that lists sessions, the SSH agent watcher)
@@ -105,13 +123,13 @@ change to the relay, has to keep them. Each names where it lives.
 
 ### Host isolation
 
-11. **A session belongs to the requester, and to nobody else.** A session ID
+14. **A session belongs to the requester, and to nobody else.** A session ID
     that an action names, in its arguments or its envelope, must be in the
     requesting host's session list as fetched for this decision. No other
     configured host may list it now, or have listed it within the hour after
     it first went missing from that host's list. Windows and blocks must be
     in that session, as the requesting host reports it now.
-12. **Not knowing is a refusal.** For each other host, a decision knows its
+15. **Not knowing is a refusal.** For each other host, a decision knows its
     sessions in one of four states:
 
     | State | Meaning | Decision |
@@ -119,37 +137,45 @@ change to the relay, has to keep them. Each names where it lives.
     | live | It listed its sessions for this decision. | Used. |
     | cached | It could not be reached; it listed its sessions earlier. | Used if at most 2 minutes old, or at any age if the host has `may_be_offline`. Otherwise refused. |
     | unknown | It could not be reached and has not listed its sessions since prexy started. | Refused, unless the host has `may_be_offline`. |
-    | invalid | It was reached and gave no usable list: malformed, an invalid or repeated ID, more than 1024 sessions, or no answer in time. | Refused, always. |
+    | invalid | It was reached and gave no usable list: malformed, an invalid or repeated ID, more than 1024 sessions, or no answer in time. Or it was not reached, and did not have its full 2 seconds. | Refused, always. |
 
-    Unreachable means only that no connection could be made. A host that
-    answers badly is never treated as a host that is off, so it can't make
-    its sessions look like nobody's.
-13. **Cross-server calls stay off.** `client_call_requested` is always
+    Unreachable means only that no connection could be made in the host's
+    own 2 seconds. A host that answers badly is never treated as a host
+    that is off, so it can't make its sessions look like nobody's. Neither
+    is a host that prexy had no time left to ask (invariant 7).
+16. **Cross-server calls stay off.** `client_call_requested` is always
     refused, and `servers`/`server` are removed from the client's
     `client.action`.
-14. **Tunnels are per client.** A tunnel's `connection_requested` passes only
+17. **Tunnels are per client.** A tunnel's `connection_requested` passes only
     for an SSH agent tunnel that this client created through prexy or took
-    over, addressed to this client, on a host with `ssh-agent`.
+    over, addressed to this client, on a host with `ssh-agent`. A client
+    takes a tunnel over only by claiming it by name with
+    `session.own_block` on the same connection; `block_owner_changed` alone
+    grants nothing. A block that `session.new_block` created as something
+    else is never recorded as an agent tunnel, and the other way round.
+    Client and block IDs are the server's: see [Known gaps](#known-gaps).
 
 ### Requests, responses and sequence
 
-15. **Responses answer waiting requests.** prexy records every request it
+18. **Responses answer waiting requests.** prexy records every request it
     passes on, with what its response needs (`requests.go`). A response to
     anything else is dropped. A request that can't be recorded isn't passed
     on. That is what guarantees that every `client.action` result is
     filtered.
-16. **The client's event numbering has no gaps and no jumps.** prexy numbers
+19. **The client's event numbering has no gaps and no jumps.** prexy numbers
     delivered events itself. A translated response `seq` may be too low after
     1024 separate runs of dropped events, never too high.
 
 ### Evidence
 
-17. **Decisions are logged.** Refusals and allowed actions are logged with
+20. **Decisions are logged.** Refusals and allowed actions are logged with
     the host, action, requester and reason, and with how each other host was
     checked (`peers=…`). The lines one host can cause are rate-limited, with
     separate budgets for refusals and for allowed actions, and a count of
-    the lines left out.
-18. **A change to what prexy lets through needs a test that shows the
+    the lines left out. Every log line whose frequency a host decides goes
+    through a limiter (`warn` and `note` in `relay.go`), or carries a
+    comment that says what bounds it.
+21. **A change to what prexy lets through needs a test that shows the
     refusal**, for the direct and the queued path, with a repeated key and a
     case variant. Add seeds to the fuzz targets in
     `internal/proxy/fuzz_test.go`.
@@ -216,14 +242,23 @@ off is believed to allow all of them.
 - **What the host learns:** it doesn't see your local agent path, because
   prexy removes `client_target`.
 - **What the host can make your Mac run:** one `rex` process per session it
-  lists, up to 32 per host and 64 in total, started at most one per second
-  per host after a first 32. A session list or event that is malformed, has
-  an invalid or repeated ID, or lists more than 1024 sessions changes
-  nothing; prexy reads the list again after a delay.
+  lists, up to 32 per host, started at most one per second per host after a
+  first 32. Hosts don't share a pool, so one host can't take another's. A
+  session list or event that is malformed, has an invalid or repeated ID,
+  or lists more than 1024 sessions changes nothing; prexy reads the list
+  again after a delay.
 - **Which tunnels prexy remembers:** at most 256 per host, and 4 clients per
   tunnel. An older one counts as not created through prexy: its connection
   requests are dropped until its forwarder creates a new tunnel. A tunnel
   prexy can't record fails the request that created it.
+- **Taking a tunnel over:** a forwarder that was disconnected for longer
+  than the server keeps a client comes back as a new client and claims its
+  tunnel with `session.own_block`. prexy follows the owner change only for
+  a tunnel the connection claimed by name, the newest 64 claims.
+- **Blocks that are not agent tunnels:** prexy remembers the newest 1024
+  blocks per host that `session.new_block` created as something else, such
+  as a port forward. The server can't pass one of them off as a new agent
+  tunnel to get its connection requests through.
 
 ## Known gaps
 
@@ -263,15 +298,35 @@ off is believed to allow all of them.
   `Sec-Fetch-*` header can still load `/llms.txt` or `/api/help` from a TCP
   listener; it gets inert text or JSON. Unix-socket listeners have neither
   problem.
-- **SSH agent slots can run out.** The 64 forwarders are shared by all hosts
-  with `ssh-agent`. Two such hosts that each list 32 sessions hold all of
-  them, and a third host's sessions then wait for a slot. A host with more
-  than 32 sessions gets forwarding in 32 of them, and a host with more than
-  1024 gets none.
+- **SSH agent forwarders are capped per host, not in total.** A host with
+  more than 32 sessions gets forwarding in 32 of them, and a host with more
+  than 1024 gets none. Each host with `ssh-agent` can make prexy run 32
+  `rex` processes, and for a `command` upstream as many of its command, so
+  the total grows with the number of such hosts you configure.
+- **An `ssh-agent` host decides which of its connections is a tunnel's
+  client.** Client IDs come from the server's welcome, and prexy records a
+  tunnel's clients by ID, because a client that resumes after a short drop
+  is a new connection with the old ID. A host with `ssh-agent` can
+  therefore welcome a second connection, such as Rex.app's, under the ID of
+  the forwarder's, and that connection is then sent the tunnel's
+  `connection_requested`. The request names no local target, so what the
+  receiver does with it depends on what it knows about that block; Rex.app
+  did not create the tunnel. Hosts without `ssh-agent` can't do this.
+  Blocks created by other means than `session.new_block`, or more than 1024
+  blocks ago, are not known to prexy as "not an agent tunnel".
+- **A host can make prexy query the others.** Each decision on a permitted
+  action connects to every configured upstream. A host with `session.select`
+  can cause 32 such rounds at once and one per second after, each a process
+  per `command` upstream. A host that stalls can also hold each of its own
+  decisions for up to 5 seconds, and another host's for up to 2.
 - **Log lines can be left out.** A host that floods prexy with refused
   requests gets 60 lines at once and then one per 10 seconds. The lines left
   out are counted, not shown. Allowed actions have their own budget, so a
-  flood of refusals can't hide them.
+  flood of refusals can't hide them. Lines about SSH agent forwarders and
+  about refused or failed HTTP requests have budgets of their own too.
+- **A local program can use up the log budget for HTTP refusals** on a TCP
+  listener, and so hide the line that says why Rex.app was refused. Unix
+  sockets take requests only from you.
 - **Only API revision 31 was checked.** Upgrading Rex.app or the servers
   keeps working while they still speak revision 31. To move prexy to a newer
   revision, follow [protocol-upgrade.md](protocol-upgrade.md).
@@ -320,8 +375,19 @@ have not been tried with the real Rex.app.
 [manual-checklist.md](manual-checklist.md) has a check for each.
 
 - **Browser headers.** Whether Rex.app sends `Origin` or a `Sec-Fetch-*`
-  header. If it does, a TCP listener answers it with 403. Unix-socket
-  listeners are unaffected.
+  header. If it does, a TCP listener answers it with 403 and logs
+  `refused a request` with the header's name. Unix-socket listeners are
+  unaffected.
+- **The control handshake.** That Rex.app's request to `/api/control` passes
+  the check prexy now makes before it contacts the server: a WebSocket
+  handshake of version 13 that offers `rex.control.v1`. If not, prexy
+  answers 426 or 400 and logs why.
+- **Time limits against real hosts.** Whether 2 seconds is enough for a
+  host behind a slow `command`, such as `ssh` without connection sharing,
+  to list its sessions. If not, `session.select` is refused with `internal`
+  for that host, or with a message that names it for the others.
+- **The decision limit.** Whether ordinary use of `rex do session.select`
+  ever needs more than 32 decisions at once and one per second after.
 - **HTTP paths and types.** Whether Rex.app needs `/llms.txt` or
   `/llms.html`, and whether it minds the content types prexy sets.
 - **Rebuilt messages.** How Rex.app takes a welcome and envelopes without
@@ -339,3 +405,6 @@ have not been tried with the real Rex.app.
 - **`prexy setup` under Homebrew on a real Mac**, including `prexy start`
   after `brew upgrade`.
 - **A real host with more than 32 sessions** and the `ssh-agent` permission.
+- **Listener failure under launchd.** That launchd restarts prexy after it
+  exits with an error because a listener failed. The exit is tested; the
+  restart is launchd's.
