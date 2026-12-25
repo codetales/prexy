@@ -36,7 +36,7 @@ func (s *syncBuffer) String() string {
 }
 
 // wsPair returns the two ends of one WebSocket connection.
-func wsPair(t *testing.T) (dialed, accepted *websocket.Conn) {
+func wsPair(t testing.TB) (dialed, accepted *websocket.Conn) {
 	t.Helper()
 	conns := make(chan *websocket.Conn, 1)
 	done := make(chan struct{})

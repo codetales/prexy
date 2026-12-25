@@ -47,7 +47,11 @@ func uniqueKeys(data []byte) error {
 	if !json.Valid(data) {
 		return errors.New("not valid JSON")
 	}
-	return scanKeys(json.NewDecoder(bytes.NewReader(data)), 0)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	// Numbers are not prexy's to judge here: as float64 one such as 1e1000,
+	// which is valid JSON, would fail the scan.
+	dec.UseNumber()
+	return scanKeys(dec, 0)
 }
 
 // scanKeys reads one value from dec, which holds valid JSON.

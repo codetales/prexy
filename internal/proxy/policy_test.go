@@ -46,7 +46,7 @@ func (f *fakeInspector) Blocks(_ context.Context, up, s string) ([]string, error
 	return f.blocks[s], nil
 }
 
-func newTestAuth(t *testing.T, permsA ...string) (*Authorizer, *config.Upstream, *fakeInspector) {
+func newTestAuth(t testing.TB, permsA ...string) (*Authorizer, *config.Upstream, *fakeInspector) {
 	t.Helper()
 	a := &config.Upstream{Name: "a", Permissions: permsA}
 	b := &config.Upstream{Name: "b", Permissions: []string{"session.select"}}
