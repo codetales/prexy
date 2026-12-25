@@ -15,7 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"prexy/internal/rex"
+	"github.com/codetales/prexy/internal/rex"
 )
 
 // Request IDs on the upstream connection carry a prefix, so prexy's own

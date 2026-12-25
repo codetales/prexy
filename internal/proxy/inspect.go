@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"prexy/internal/rex"
+	"github.com/codetales/prexy/internal/rex"
 )
 
 // serverInspector implements Inspector by opening a short-lived control

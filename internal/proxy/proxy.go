@@ -15,8 +15,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"prexy/internal/config"
-	"prexy/internal/rex"
+	"github.com/codetales/prexy/internal/config"
+	"github.com/codetales/prexy/internal/rex"
 )
 
 // upstream is one configured Rex server and its listener.

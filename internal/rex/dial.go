@@ -12,7 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"prexy/internal/config"
+	"github.com/codetales/prexy/internal/config"
 )
 
 // APIRevision is the control API revision prexy understands and pins.

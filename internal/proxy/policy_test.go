@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"prexy/internal/config"
+	"github.com/codetales/prexy/internal/config"
 )
 
 const (

@@ -1,4 +1,4 @@
-module prexy
+module github.com/codetales/prexy
 
 go 1.27.5
 

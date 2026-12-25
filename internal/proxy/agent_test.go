@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"prexy/internal/config"
-	"prexy/internal/proxy"
-	"prexy/internal/rex"
+	"github.com/codetales/prexy/internal/config"
+	"github.com/codetales/prexy/internal/proxy"
+	"github.com/codetales/prexy/internal/rex"
 )
 
 // testAgent runs an ssh-agent holding one fresh key with the given comment.

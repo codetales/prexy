@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"time"
 
-	"prexy/internal/config"
-	"prexy/internal/proxy"
-	"prexy/internal/service"
+	"github.com/codetales/prexy/internal/config"
+	"github.com/codetales/prexy/internal/proxy"
+	"github.com/codetales/prexy/internal/service"
 )
 
 var version = "dev"

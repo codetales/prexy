@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"prexy/internal/config"
-	"prexy/internal/rex"
+	"github.com/codetales/prexy/internal/config"
+	"github.com/codetales/prexy/internal/rex"
 )
 
 // agentSupervisor keeps this computer's SSH agent forwarded into every

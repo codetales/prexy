@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"prexy/internal/config"
+	"github.com/codetales/prexy/internal/config"
 )
 
 // Refusal codes, as Rex's client.reply defines them.
