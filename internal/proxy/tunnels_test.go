@@ -2,8 +2,12 @@ package proxy
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/codetales/prexy/internal/config"
 )
 
 func TestAgentTunnelTakeover(t *testing.T) {
@@ -51,5 +55,36 @@ func TestAgentTunnelTakeover(t *testing.T) {
 	}
 	if r.allowTunnel(connReq(tunnel, "client:else")) {
 		t.Fatal("allowed a connection addressed to another client")
+	}
+}
+
+// An upstream that passes a tunnel round more clients than prexy remembers
+// for it makes every owner change a takeover. The line about one is limited
+// like every line the upstream can cause.
+func TestAgentTunnelTakeoverLogLimited(t *testing.T) {
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
+	up := &upstream{cfg: &config.Upstream{Name: "a", Permissions: []string{"ssh-agent"}}, log: log}
+	var relays []*relay
+	for i := range maxTunnelClients + 1 {
+		r := &relay{up: up, log: log}
+		r.clientID.Store(fmt.Sprintf("client:%d", i))
+		relays = append(relays, r)
+	}
+	up.agentBlocks.add(relays[0].me(), blockA)
+	const events = 5000
+	taken := 0
+	for i := range events {
+		r := relays[(i+1)%len(relays)]
+		if !r.up.agentBlocks.has(r.me(), blockA) {
+			taken++
+		}
+		r.noteOwnerChange(json.RawMessage(`{"type":"session_event","payload":{"session_id":"` + sessA + `","event":{"type":"block_owner_changed","payload":{"block_id":"` + blockA + `","owner":"` + r.me() + `"}}}}`))
+	}
+	if taken != events {
+		t.Fatalf("%d of %d owner changes were takeovers; the test needs each to be one", taken, events)
+	}
+	if n := logs.count("SSH agent forward taken over"); n == 0 || n > logBurst {
+		t.Errorf("%d log lines for %d takeovers, want between 1 and %d", n, events, logBurst)
 	}
 }

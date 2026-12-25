@@ -148,7 +148,7 @@ func (r *relay) event(ctx context.Context, m *serverMessage) ([]byte, error) {
 	}
 	if !r.seqs.advance(*m.Seq) {
 		r.refuseUnread(ctx, m.Payload)
-		r.log.Warn("closed the connection: the upstream's event seq did not go up", "upstream", r.up.cfg.Name, "seq", *m.Seq, "last", r.seqs.last)
+		r.warn("closed the connection: the upstream's event seq did not go up", "seq", *m.Seq, "last", r.seqs.last)
 		return nil, &closeError{websocket.StatusProtocolError, "the host sent events out of order"}
 	}
 	var payload json.RawMessage

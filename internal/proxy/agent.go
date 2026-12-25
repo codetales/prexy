@@ -85,6 +85,11 @@ type agentSupervisor struct {
 	full     bool                          // a limit was reached and sessions may still be waiting
 	lastFull time.Time                     // when reaching a limit was last logged
 	wg       sync.WaitGroup
+
+	// procLog limits the lines about forwarders starting and exiting. The
+	// upstream decides how often they do, up to the spawn limiter's one a
+	// second, which is ten times what a log limiter lets through.
+	procLog logLimiter
 }
 
 func newAgentSupervisor(u *upstream, network, addr string) (*agentSupervisor, error) {
@@ -128,6 +133,9 @@ func (s *agentSupervisor) run(ctx context.Context) {
 		if time.Since(start) > time.Minute {
 			backoff = 2 * time.Second
 		}
+		// Not limited further: the delay grows to a minute and starts over
+		// only after a watch that lasted one, so an upstream that keeps
+		// ending the watch causes about one line a minute.
 		s.log.Warn("SSH agent forwarding: lost the session watch; retrying", "err", err, "in", backoff)
 		select {
 		case <-ctx.Done():
@@ -385,7 +393,7 @@ func (s *agentSupervisor) forward(ctx context.Context, sessionID string) {
 	backoff := 2 * time.Second
 	for s.spawns.wait(ctx) == nil {
 		start := time.Now()
-		s.log.Info("SSH agent forwarding: starting", "session", sessionID)
+		s.procLog.log(s.log.Info, "SSH agent forwarding: starting", "session", sessionID)
 		out, err := s.start(ctx, sessionID)
 		if ctx.Err() != nil {
 			return
@@ -393,7 +401,7 @@ func (s *agentSupervisor) forward(ctx context.Context, sessionID string) {
 		if time.Since(start) > time.Minute {
 			backoff = 2 * time.Second
 		}
-		s.log.Warn("SSH agent forwarding: forwarder exited; restarting", "session", sessionID, "err", err, "output", out, "in", backoff)
+		s.procLog.log(s.log.Warn, "SSH agent forwarding: forwarder exited; restarting", "session", sessionID, "err", err, "output", out, "in", backoff)
 		select {
 		case <-ctx.Done():
 			return
