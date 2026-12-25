@@ -119,12 +119,13 @@ has passed that check.
 | --- | --- |
 | `welcome` | Must be the server's first message, with protocol `rex.control.v1` and `api_revision` 31. Rebuilt from the revision-31 fields. `carriers` and `features` are removed, so the client can't open a direct QUIC connection that skips prexy, and so are fields prexy doesn't know. |
 | `client_perform_requested` (`rex do`, `rex open`, `client.perform`) | Checked against the host's permissions. An allowed request is rebuilt with the arguments prexy checked. A refused one is answered with `client.reply` and never reaches Rex.app. |
-| `client_actions` in `client.action` results (`rex.client.queue`) | Checked against the same permissions. The result is rebuilt with only the allowed entries. |
+| `client_actions` in `client.action` results (`rex.client.queue`) | Checked against the same permissions. The result is rebuilt with only the allowed entries. Only the first 16 entries are checked; the rest are removed. |
 | `client_call_requested` (cross-server calls) | Always refused, and prexy removes `servers`/`server` from outgoing `client.action`. |
 | Tunnel `connection_requested` (`rex forward -R`, ssh-agent forwarding) | Dropped, except for SSH agent tunnels on hosts with the `ssh-agent` permission. See [SSH agent forwarding](#ssh-agent-forwarding). |
 | Unknown message, event, session-event or block-event types | Dropped and logged (fail closed). |
 | Events on prexy's allow lists | Delivered with their payload unchanged, in a rebuilt envelope. Event `seq` is renumbered, so dropped events leave no gap. |
 | Responses | Delivered only to a request the client is waiting on, and only once. Request ids get a prefix on the way to the server, so prexy's own replies can't collide with the client's ids. |
+| `/api/control` | Passed on only as a WebSocket handshake that offers `rex.control.v1`. Any other request gets 426 or 400, and the server is not contacted. |
 | `/api/data` (terminal and byte streams) | Relayed as raw bytes, unparsed. |
 | `/api/help`, `/llms.txt` | Relayed without the server's headers, with a content type prexy sets. Every other path, `/llms.html` included, returns 404. |
 
@@ -146,16 +147,23 @@ Malformed traffic is handled so that nobody waits on it:
 Refusals use the error codes of Rex's `client.reply`:
 
 - `refused` for actions the host isn't permitted, for sessions that aren't
-  the host's, and when prexy can't tell whose a session is.
+  the host's, when prexy can't tell whose a session is, and when the host
+  asks for more actions than prexy decides on in a short time.
 - `bad_request` for malformed arguments to a permitted action.
 - `not_found` for a window outside the session.
 - `internal` when prexy could not ask the host itself for its sessions,
-  windows or blocks.
+  windows or blocks, or ran out of time deciding.
 
 Every message ends with "nothing was done." Refusals are logged with the
 host, action, requester and reason. The log lines a host can cause are
 limited, see [Limits](#limits); a line that follows a gap says how many were
 left out (`lines_left_out=N`).
+
+A request that prexy refuses at its HTTP edge, before there is a control
+connection, is logged as `refused a request` with the status and the reason:
+a `Host` that isn't loopback or a browser header on a TCP listener (403), a
+path prexy doesn't relay (404), a method other than GET or HEAD (405), or a
+request to `/api/control` that isn't a control handshake (426 or 400).
 
 ### What `session.select` requires
 
@@ -179,7 +187,19 @@ How well prexy knows another upstream's sessions is one of four states:
 | live | The upstream listed its sessions for this decision. | Used. |
 | cached | It can't be reached now, and listed its sessions earlier. | Used if the list is at most 2 minutes old. Refused if older. |
 | unknown | It can't be reached and hasn't listed its sessions since prexy started. | Refused. |
-| invalid | It was reached, but gave no usable list: malformed, more than 1024 sessions, or no answer in time. | Always refused. |
+| invalid | It was reached, but gave no usable list: malformed, more than 1024 sessions, or no answer in time. Or it was not reached, and the decision had less than 2 seconds left for it. | Always refused. |
+
+A decision has 5 seconds, and the servers share them by rule. The requesting
+server has 2 seconds to list its sessions. Every other upstream then has 2
+seconds of its own, and they are asked at the same time. What is left,
+about a second, is for the session's windows and blocks. So a requester that
+stalls can't use up the time prexy needs to ask the others: an upstream
+counts as unreachable only if it had its full 2 seconds. A decision that is
+not made within the 5 seconds is refused, whatever prexy had found by then.
+
+A host gets 32 decisions at once and one more every second. Past that prexy
+refuses without asking any server. Every decision that is made asks every
+upstream anew; nothing is cached to save queries.
 
 The cost is availability. prexy asks an upstream for its sessions only when a
 decision needs them. So while one configured upstream can't be reached,
@@ -250,6 +270,8 @@ prexy reads the configuration once, at start. After a change, run
   endpoint. prexy creates the directory as `0700` if it is missing and the
   socket as `0600`, so only your user can connect. Prefer this: no port is
   open at all.
+  - If the directory exists and other users can write to it, prexy warns at
+    startup: they could put a socket of their own in its place.
   - The path can be at most 103 bytes long.
   - A socket left behind by a crash is replaced.
   - A socket that still answers means another prexy is running, and prexy
@@ -342,8 +364,12 @@ come back to your Mac, where your agent signs; keys never leave the Mac.
 
 - **Which forwards are allowed:** only SSH agent tunnels created through
   prexy, by the client that created them or took them over, on hosts with the
-  permission. Other tunnels stay blocked: `rex forward -R`, tunnels created
-  by the server, and requests sent to Rex.app.
+  permission. A client takes a tunnel over by claiming it by name with
+  `session.own_block`, as `rex forward ssh-agent` does after a long
+  connection drop; the server saying so is not enough. Other tunnels stay
+  blocked: `rex forward -R`, tunnels created by the server, and requests
+  sent to Rex.app. A block that was created as something else never counts
+  as an agent tunnel.
 - **Hosts without the permission:** `rex forward ssh-agent` fails at once
   with "prexy does not permit host … to use your SSH agent".
 - **Your local agent path:** removed before it reaches the host.
@@ -353,8 +379,9 @@ come back to your Mac, where your agent signs; keys never leave the Mac.
   its own.
 
 **Limits.** The host names its sessions, so prexy bounds what they make your
-Mac run: at most 32 forwarders per host and 64 over all hosts. Sessions
-beyond that wait for a free slot. A host with more than 1024 sessions gets no
+Mac run: at most 32 forwarders per host. Sessions beyond that wait for a
+free slot. Hosts don't share slots, so the most prexy runs is 32 for each
+host with the permission. A host with more than 1024 sessions gets no
 automatic forwarding. [Limits](#limits) has the rest.
 
 **Exposure.** This is `ssh -A`, made permanent. While prexy runs and the host
@@ -380,7 +407,8 @@ prexy start     # start it again, or restart it
 
 - **What `setup` installs:** `~/Library/LaunchAgents/local.prexy.plist`. It
   runs `prexy run --config <absolute path>` at login, logs to
-  `~/Library/Logs/prexy.log`, and restarts prexy if it crashes.
+  `~/Library/Logs/prexy.log`, and restarts prexy if it crashes or exits
+  with an error, as it does when one of its listeners fails.
 - **`--config`:** `setup` takes `--config PATH`, checks that the
   configuration is valid, and prints the endpoint to give Rex.app for each
   host.
@@ -417,6 +445,7 @@ refusal, a drop or a closed connection.
 | What | Limit | At the limit |
 | --- | --- | --- |
 | One control message, either direction | 4 MiB | The connection ends. |
+| One message on a connection of prexy's own (its queries, the SSH agent session watch) | 1 MiB | The query fails, or the watch starts over. |
 | Client requests waiting for the server's response, per connection | 1024 | prexy answers further requests itself with `conflict`, status 409. |
 | prexy's own `client.reply` requests waiting for a response, per connection | 256 | The oldest is forgotten; its response is dropped. |
 | Separate runs of dropped events remembered, per connection | 1024 | The older half is forgotten. The `seq` of a response that old may then be too low, never too high. |
@@ -424,13 +453,19 @@ refusal, a drop or a closed connection.
 | Session IDs remembered per host | 4096 | IDs no longer listed are forgotten, and `session.select` is refused on the other hosts for the next hour. |
 | How long a session ID is remembered after its host stops listing it | 1 hour | |
 | Age of an unreachable host's last session list | 2 minutes | Older: `session.select` is refused on the other hosts, unless the host has `may_be_offline`. |
-| Time for another host to list its sessions | 2 seconds | Not connected in time: unreachable. Connected but no answer: invalid. |
+| Time for the requesting host to list its sessions | 2 seconds | The request is refused. |
+| Time for another host to list its sessions | 2 seconds | Not connected in time: unreachable. Connected but no answer: invalid. Fewer than 2 seconds left of the authorization: invalid. |
 | Time for one authorization, queries included | 5 seconds | The request is refused. |
-| Log lines a host can cause about dropped or refused messages | 60 at once, then 1 per 10 seconds | Lines are left out and counted. Lines about allowed actions have a separate limit of the same size. |
-| SSH agent forwarders | 32 per host, 64 in total | Further sessions wait; prexy retries every 5 seconds. |
+| Authorizations that ask the hosts, per requesting host | 32 at once, then 1 per second | The request is refused, and no host is asked. |
+| Queued actions checked in one `client.action` result | 16 | The rest are removed. |
+| Log lines a host can cause about dropped or refused messages | 60 at once, then 1 per 10 seconds | Lines are left out and counted. Separate limits of the same size apply to lines about allowed actions, about SSH agent forwarders starting and exiting, and about HTTP requests that prexy refused or the host failed. |
+| SSH agent forwarders | 32 per host | Further sessions wait; prexy retries every 5 seconds. |
+| Time for the SSH agent session watch to connect and read the session list | 20 seconds | prexy tries again after a delay that grows from 2 seconds to a minute. |
 | Sessions waiting for a forwarder, per host | 32 | The rest get no agent until prexy next reads the host's session list. |
 | Forwarder process starts, per host | 32 at once, then 1 per second | Starts wait their turn. |
 | SSH agent tunnels remembered per host | 256, and 4 clients per tunnel | The oldest is forgotten and its connection requests are dropped until its forwarder creates a new tunnel. |
+| Other blocks created through prexy and remembered as not agent tunnels, per host | 1024 | The oldest is forgotten. |
+| Blocks a connection claimed with `session.own_block`, remembered per connection | 64 | The oldest is forgotten; a tunnel among them can no longer be taken over on that connection. |
 | Stopping | 5 seconds | prexy exits and logs that connections were still open. |
 
 Two more behaviours follow from these:
@@ -440,7 +475,11 @@ Two more behaviours follow from these:
   nothing. prexy drops that connection and reads the list again after a
   delay that grows from 2 seconds to a minute.
 - A tunnel that prexy can't record fails the request that created it, so a
-  client never takes a tunnel for created that prexy won't serve.
+  client never takes a tunnel for created that prexy won't serve. The same
+  goes for an answer that gives a new agent tunnel the ID of a block created
+  as something else, or the other way round.
+- A decision that runs out of time, or that the host has no decisions left
+  for, is a refusal like any other. Neither is ever an allow.
 
 ## Roadmap
 
