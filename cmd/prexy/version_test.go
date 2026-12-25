@@ -2,6 +2,7 @@ package main
 
 import (
 	"runtime/debug"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +40,21 @@ func TestBuildDetails(t *testing.T) {
 	}
 	if got := buildDetails(&debug.BuildInfo{}); got != "" {
 		t.Errorf("buildDetails of empty info = %q, want nothing", got)
+	}
+}
+
+// Commands that take no arguments say so, and the usage text lists every command.
+func TestCommandsWithoutArguments(t *testing.T) {
+	ran := false
+	if err := noArgs("version", []string{"extra"}, func() error { ran = true; return nil }); err == nil || ran {
+		t.Errorf("version with an argument: ran %v, err %v", ran, err)
+	}
+	if err := noArgs("version", nil, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Errorf("version: ran %v, err %v", ran, err)
+	}
+	for _, cmd := range []string{"run", "setup", "start", "stop", "status", "version", "help"} {
+		if !strings.Contains(usage, "prexy "+cmd) {
+			t.Errorf("the usage text does not list %q", cmd)
+		}
 	}
 }
