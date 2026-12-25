@@ -128,6 +128,9 @@ func setup(args []string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
+	// Under Homebrew the resolved path names one version's directory, which
+	// `brew upgrade` deletes; record the path that survives upgrades.
+	exe = service.StableProgram(exe)
 	_, logPath, err := service.Paths()
 	if err != nil {
 		return err
