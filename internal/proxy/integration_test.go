@@ -204,7 +204,7 @@ func (r *recorder) waitFor(t *testing.T, typ string, n int) []json.RawMessage {
 }
 
 var rexAppActions = func() json.RawMessage {
-	b, err := os.ReadFile("testdata/rexapp_actions.json")
+	b, err := os.ReadFile("testdata/rev31/rexapp_actions.json")
 	if err != nil {
 		panic(err)
 	}

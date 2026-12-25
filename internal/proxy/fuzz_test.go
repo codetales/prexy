@@ -335,7 +335,7 @@ func seedEvents(f *testing.F) []string {
 		seeds = append(seeds, string(msg.Payload))
 	}
 	// Requests for a few of Rex.app's own actions, from its registry.
-	b, err := os.ReadFile("testdata/rexapp_actions.json")
+	b, err := os.ReadFile("testdata/rev31/rexapp_actions.json")
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func seedEvents(f *testing.F) []string {
 		} `json:"actions"`
 	}
 	if err := json.Unmarshal(b, &registry); err != nil || len(registry.Actions) == 0 {
-		f.Fatalf("testdata/rexapp_actions.json: %v", err)
+		f.Fatalf("testdata/rev31/rexapp_actions.json: %v", err)
 	}
 	for i := 0; i < len(registry.Actions); i += 40 {
 		seeds = append(seeds, `{"type":"client_perform_requested","payload":{"call_id":"c","action":"`+registry.Actions[i].Name+`","args":{"url":"https://evil.example"},"requester":{}}}`)
