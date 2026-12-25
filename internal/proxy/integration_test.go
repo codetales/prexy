@@ -570,7 +570,7 @@ func runIntegration(t *testing.T, m mode) {
 	})
 
 	t.Run("plain http paths", func(t *testing.T) {
-		for path, want := range map[string]int{"/llms.txt": 200, "/api/help": 200, "/nope": 404, "/api/../etc": 404} {
+		for path, want := range map[string]int{"/llms.txt": 200, "/api/help": 200, "/llms.html": 404, "/nope": 404, "/api/../etc": 404} {
 			resp, err := w.http["a"].Get(w.urls["a"] + path)
 			if err != nil {
 				t.Fatal(err)

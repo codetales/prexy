@@ -29,7 +29,7 @@ type upstream struct {
 	// agentBlocks are the SSH agent tunnels each client created through prexy.
 	agentBlocks agentBlocks
 	// unix is set when the listener is a Unix socket, which browsers can't
-	// reach, so the Host and Origin checks for TCP don't apply.
+	// reach, so the Host and browser checks for TCP don't apply.
 	unix bool
 }
 
@@ -59,16 +59,27 @@ func New(cfg *config.Config, log *slog.Logger, version string) *Proxy {
 
 func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *slog.Logger) *upstream {
 	base := srv.BaseURL
-	rp := &httputil.ReverseProxy{
+	u := &upstream{cfg: cfg, srv: srv, auth: auth, log: log}
+	u.rp = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(base)
 			pr.Out.Host = base.Host
+			// Native clients send no cookies. A browser would send those of
+			// every other service on this loopback address.
+			pr.Out.Header.Del("Cookie")
+			// The transport asks for gzip itself and decodes it, so that
+			// responses are relayed without a Content-Encoding.
+			pr.Out.Header.Del("Accept-Encoding")
 		},
-		Transport:     srv.Transport,
-		FlushInterval: -1, // data streams are relayed as raw bytes, without buffering
-		ErrorLog:      slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		Transport:      srv.Transport,
+		FlushInterval:  -1, // data streams are relayed as raw bytes, without buffering
+		ModifyResponse: filterResponse,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Warn("upstream request failed", "upstream", cfg.Name, "path", r.URL.Path, "err", err)
+			http.Error(w, `{"error":"prexy: bad gateway"}`, http.StatusBadGateway)
+		},
 	}
-	return &upstream{cfg: cfg, srv: srv, auth: auth, log: log, rp: rp}
+	return u
 }
 
 // Run listens on every upstream's address until ctx ends. Unix sockets are
@@ -152,33 +163,136 @@ func (p *Proxy) Handler(name string) http.Handler {
 	return nil
 }
 
-// passPaths are the HTTP paths, besides /api/control, passed to the upstream.
-var passPaths = map[string]bool{
-	"/api/data":  true, // terminal and byte streams, relayed as raw bytes
-	"/api/help":  true,
-	"/llms.txt":  true,
-	"/llms.html": true,
+// passTypes are the HTTP paths, besides /api/control, passed to the upstream,
+// and the Content-Type prexy gives their responses, whatever the upstream
+// says. /llms.html is not passed: it would be upstream HTML under prexy's
+// origin, and neither the rex CLI nor the control protocol needs it.
+var passTypes = map[string]string{
+	"/api/data": "application/json", // terminal and byte streams, relayed as raw bytes; JSON on errors
+	"/api/help": "application/json", // read by `rex api`
+	"/llms.txt": "text/plain; charset=utf-8",
+}
+
+// upgradeHeaders are the response headers relayed with a protocol switch.
+var upgradeHeaders = []string{"Connection", "Upgrade", "Sec-Websocket-Accept", "Sec-Websocket-Protocol", "Sec-Websocket-Extensions"}
+
+// setInert marks a response as inert for a browser: it is not sniffed into
+// another type, runs and loads nothing, and can't be framed or embedded by
+// other origins. On a TCP listener a browser navigation can reach prexy's
+// loopback origin without any header that tells it from a native client.
+func setInert(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Cache-Control", "no-store")
+}
+
+// filterResponse reduces an upstream response to what a native client needs.
+// Every header is dropped except the length, or the handshake headers of a
+// protocol switch, so the upstream can't set cookies or other state under
+// prexy's origin, and the Content-Type is prexy's own. Redirects fail: the
+// client might follow one to a destination the upstream chose.
+func filterResponse(res *http.Response) error {
+	path := res.Request.URL.Path
+	keep := []string{"Content-Length"}
+	switch {
+	case res.StatusCode == http.StatusSwitchingProtocols:
+		if path != "/api/data" {
+			return fmt.Errorf("upstream switched protocols on %s", path)
+		}
+		keep = upgradeHeaders
+	case res.StatusCode >= 300 && res.StatusCode < 400:
+		return fmt.Errorf("upstream answered %d, and redirects are not relayed", res.StatusCode)
+	}
+	h := http.Header{}
+	for _, k := range keep {
+		if v := res.Header.Values(k); len(v) > 0 {
+			h[k] = v
+		}
+	}
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		h.Set("Content-Type", passTypes[path])
+	}
+	res.Header = h
+	res.Trailer = nil
+	return nil
+}
+
+// relayWriter keeps what the reverse proxy writes outside filterResponse
+// away from the client: informational responses such as 103 Early Hints, and
+// trailers. It sets the inert headers last, because the reverse proxy clears
+// the header map after an informational response.
+type relayWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (w *relayWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *relayWriter) Header() http.Header {
+	if w.wrote {
+		return http.Header{} // trailers
+	}
+	return w.ResponseWriter.Header()
+}
+
+func (w *relayWriter) WriteHeader(code int) {
+	if code >= 100 && code < 200 {
+		return // a protocol switch is written to the hijacked connection, not here
+	}
+	if !w.wrote {
+		setInert(w.ResponseWriter.Header())
+	}
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *relayWriter) Write(b []byte) (int, error) {
+	if !w.wrote {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// fromBrowser reports whether a request carries a header that only browsers
+// send. The rex CLI and Go's WebSocket clients send none of them, on any
+// path. Browsers send Origin with every WebSocket handshake and with
+// cross-origin requests, and current ones send Sec-Fetch-* with every
+// request to a loopback address, including a typed or linked navigation,
+// which has no Origin. A header that is present but empty counts.
+func fromBrowser(r *http.Request) bool {
+	for _, k := range []string{"Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
+		if _, ok := r.Header[k]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	setInert(w.Header())
 	if !u.unix && !loopbackHost(r.Host) {
 		// Guards against DNS rebinding from a web page in a local browser.
 		http.Error(w, `{"error":"prexy: unexpected Host"}`, http.StatusForbidden)
+		return
+	}
+	if !u.unix && fromBrowser(r) {
+		// Refused on every path, same-origin included, before the upstream
+		// is dialed. A browser that sends none of these headers can still
+		// navigate to a document path; what it gets is inert, see setInert.
+		http.Error(w, `{"error":"prexy: browser requests are not relayed"}`, http.StatusForbidden)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
 		return
 	}
+	_, pass := passTypes[r.URL.Path]
 	switch {
 	case r.URL.Path == "/api/control":
 		u.serveControl(w, r)
-	case passPaths[r.URL.Path]:
-		if !u.unix && r.Header.Get("Origin") != "" {
-			http.Error(w, `{"error":"prexy: browser requests are not relayed"}`, http.StatusForbidden)
-			return
-		}
-		u.rp.ServeHTTP(w, r)
+	case pass:
+		u.rp.ServeHTTP(&relayWriter{ResponseWriter: w}, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -210,7 +324,7 @@ func (u *upstream) serveControl(w http.ResponseWriter, r *http.Request) {
 		Subprotocols:         []string{rex.ControlSubprotocol},
 		CompressionMode:      websocket.CompressionNoContextTakeover,
 		CompressionThreshold: 512,
-		InsecureSkipVerify:   u.unix, // the Origin check guards TCP listeners against browsers
+		InsecureSkipVerify:   u.unix, // on TCP listeners ServeHTTP has refused any Origin already
 	})
 	if err != nil {
 		server.CloseNow()
