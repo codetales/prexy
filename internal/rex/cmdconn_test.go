@@ -6,6 +6,8 @@ import (
 	"context"
 	"io"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -83,5 +85,42 @@ func TestDialCommandCloseKillsChildren(t *testing.T) {
 			t.Fatalf("child %s still alive", pid)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Once the command has been waited for, its process ID may belong to
+// another process, so Close signals nothing. While it runs, Close signals
+// its group.
+func TestDialCommandCloseAfterExitSignalsNothing(t *testing.T) {
+	var signals atomic.Int32
+	kill := killGroup
+	killGroup = func(pgid int, sig syscall.Signal) {
+		signals.Add(1)
+		kill(pgid, sig)
+	}
+	defer func() { killGroup = kill }()
+
+	c, err := DialCommand(context.Background(), []string{"true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-c.(*cmdConn).exited
+	c.Close()
+	if n := signals.Load(); n != 0 {
+		t.Errorf("Close sent %d signals to a command that had been waited for", n)
+	}
+
+	c, err = DialCommand(context.Background(), []string{"sleep", "300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	select {
+	case <-c.(*cmdConn).exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("command still running after Close")
+	}
+	if n := signals.Load(); n != 1 {
+		t.Errorf("Close sent %d signals to a running command, want 1", n)
 	}
 }

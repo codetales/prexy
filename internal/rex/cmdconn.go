@@ -52,8 +52,11 @@ func DialCommand(ctx context.Context, argv []string) (net.Conn, error) {
 	}
 	c.cmd = cmd
 	go func() {
-		c.waitErr = cmd.Wait()
+		err := cmd.Wait()
+		c.reaped.Lock()
+		c.waitErr = err
 		close(c.exited)
+		c.reaped.Unlock()
 	}()
 	if ctx.Err() != nil {
 		c.Close()
@@ -71,6 +74,26 @@ type cmdConn struct {
 	exited  chan struct{}
 	waitErr error
 	once    sync.Once
+	// reaped is held while exited is closed and while the command's process
+	// group is signaled, so that no signal is sent once Wait has returned.
+	reaped sync.Mutex
+}
+
+// killGroup signals a process group. Tests replace it.
+var killGroup = func(pgid int, sig syscall.Signal) { syscall.Kill(-pgid, sig) }
+
+// signal sends sig to the command's process group, unless the command has
+// been waited for. From then on its process ID, which is also the group's,
+// is free for the system to give to another process, and the signal could
+// reach a group that has nothing to do with prexy.
+func (c *cmdConn) signal(sig syscall.Signal) {
+	c.reaped.Lock()
+	defer c.reaped.Unlock()
+	select {
+	case <-c.exited:
+	default:
+		killGroup(c.cmd.Process.Pid, sig)
+	}
 }
 
 func (c *cmdConn) Read(p []byte) (int, error) {
@@ -121,13 +144,12 @@ func (c *cmdConn) Close() error {
 	c.once.Do(func() {
 		c.in.Close()
 		c.out.Close()
-		pgid := c.cmd.Process.Pid
-		syscall.Kill(-pgid, syscall.SIGTERM)
+		c.signal(syscall.SIGTERM)
 		go func() {
 			select {
 			case <-c.exited:
 			case <-time.After(5 * time.Second):
-				syscall.Kill(-pgid, syscall.SIGKILL)
+				c.signal(syscall.SIGKILL)
 			}
 		}()
 	})
