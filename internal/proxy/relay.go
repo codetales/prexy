@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,13 +15,6 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/codetales/prexy/internal/rex"
-)
-
-// Request IDs on the upstream connection carry a prefix, so prexy's own
-// requests (client.reply refusals) can never collide with the client's.
-const (
-	clientIDPrefix = "c"
-	proxyIDPrefix  = "p"
 )
 
 // decideTimeout bounds one authorization, including the queries it makes.
@@ -35,30 +27,38 @@ type relay struct {
 	server *websocket.Conn
 	log    *slog.Logger
 
-	nextProxyID atomic.Int64
-	// actionReqs holds upstream ids of in-flight client.action requests, whose
-	// responses carry client_actions to filter.
-	actionReqs sync.Map
-
-	// agentReqs holds upstream ids of in-flight requests creating an SSH agent tunnel.
-	agentReqs sync.Map
+	// reqs holds the client's requests that wait for a response.
+	reqs pendingRequests
 	// clientID is the client this connection serves, from the welcome.
 	clientID atomic.Value
 	// lastSeq is the seq of the last event sent to the client, for responses prexy makes itself.
 	lastSeq atomic.Int64
 
 	// Server-to-client state, touched only by serverToClient.
-	dropped []int64 // upstream seqs of events not delivered, ascending
+	seqs    seqMap       // translates the upstream's seqs to the client's
+	replies proxyReplies // prexy's own requests that wait for a response
 }
 
-// errHandshake is a hello from the client or a welcome from the upstream that
-// prexy can't accept. It ends the connection with a close status.
-type errHandshake struct {
+// closeError is a reason for prexy to end the connection with a close status
+// for the client: a hello or a welcome it can't accept, or a message that
+// breaks a rule of the protocol prexy depends on. Whoever returns one logs it.
+type closeError struct {
 	status websocket.StatusCode
 	reason string
 }
 
-func (e *errHandshake) Error() string { return e.reason }
+func (e *closeError) Error() string { return e.reason }
+
+// warn logs something the upstream made prexy drop or refuse, and note
+// something prexy allowed it. Both are limited per upstream, each on its own,
+// so that a flood of one kind can't fill the log or hide the other.
+func (r *relay) warn(msg string, args ...any) {
+	r.up.dropLog.log(r.log.Warn, msg, append([]any{"upstream", r.up.cfg.Name}, args...)...)
+}
+
+func (r *relay) note(msg string, args ...any) {
+	r.up.allowLog.log(r.log.Info, msg, append([]any{"upstream", r.up.cfg.Name}, args...)...)
+}
 
 // run relays until either side ends, then ends the other side the same way:
 // a close frame is passed on, and a dropped connection is dropped, so that the
@@ -77,28 +77,26 @@ func (r *relay) run(ctx context.Context) {
 	}
 	go func() {
 		err := r.clientToServer(ctx)
-		var he *errHandshake
-		if errors.As(err, &he) {
-			r.log.Warn("refused client hello", "upstream", r.up.cfg.Name, "reason", he.reason)
+		var ce *closeError
+		if errors.As(err, &ce) {
+			// prexy ends it: the client is told why, and the upstream is dropped.
 			finish("client", err, r.client, r.server)
 			return
 		}
 		finish("client", err, r.server, r.client)
 	}()
 	err := r.serverToClient(ctx)
-	var he *errHandshake
-	if errors.As(err, &he) {
-		r.log.Warn("refused upstream welcome", "upstream", r.up.cfg.Name, "reason", he.reason)
-	}
 	finish("server", err, r.client, r.server)
+	r.up.dropLog.flush(r.log.Warn, "log lines about dropped and refused messages were left out", "upstream", r.up.cfg.Name)
+	r.up.allowLog.flush(r.log.Info, "log lines about allowed client actions were left out", "upstream", r.up.cfg.Name)
 }
 
 // endLike ends conn the way the other side ended: with the same close status,
 // or abruptly if there was no close frame.
 func endLike(err error, conn *websocket.Conn) {
-	var he *errHandshake
-	if errors.As(err, &he) {
-		conn.Close(he.status, he.reason)
+	var end *closeError
+	if errors.As(err, &end) {
+		conn.Close(end.status, end.reason)
 		return
 	}
 	var ce websocket.CloseError
@@ -138,11 +136,14 @@ func (r *relay) clientToServer(ctx context.Context) error {
 		if first {
 			first = false
 			if data, err = rewriteHello(data); err != nil {
+				r.log.Warn("refused client hello", "upstream", r.up.cfg.Name, "reason", err)
 				return err
 			}
 		} else {
 			var reply []byte
-			if data, reply = r.rewriteRequest(data); reply != nil {
+			if data, reply, err = r.rewriteRequest(data); err != nil {
+				return err
+			} else if reply != nil {
 				if err := r.client.Write(ctx, websocket.MessageText, reply); err != nil {
 					return err
 				}
@@ -165,14 +166,14 @@ func rewriteHello(data []byte) ([]byte, error) {
 	}
 	rev, err := intField(h, "api_revision")
 	if err != nil {
-		return nil, &errHandshake{websocket.StatusProtocolError, "protocol error"}
+		return nil, &closeError{websocket.StatusProtocolError, "protocol error"}
 	}
 	minRev, err := intField(h, "api_min_revision")
 	if err != nil {
-		return nil, &errHandshake{websocket.StatusProtocolError, "protocol error"}
+		return nil, &closeError{websocket.StatusProtocolError, "protocol error"}
 	}
 	if minRev > rex.APIRevision {
-		return nil, &errHandshake{websocket.StatusPolicyViolation, fmt.Sprintf("no common API revision: prexy supports up to %d, update prexy", rex.APIRevision)}
+		return nil, &closeError{websocket.StatusPolicyViolation, fmt.Sprintf("no common API revision: prexy supports up to %d, update prexy", rex.APIRevision)}
 	}
 	if rev <= rex.APIRevision {
 		return data, nil
@@ -191,36 +192,44 @@ func intField(m map[string]json.RawMessage, key string) (int64, error) {
 	return n, err
 }
 
-// rewriteRequest prefixes the request id, strips the cross-server fields of
-// client.action, and checks requests that create an SSH agent tunnel. If it
-// answers a request itself, it returns that response as reply. Messages it
-// can't parse go through unchanged, so the server reports the protocol error
-// as it would without prexy.
-func (r *relay) rewriteRequest(data []byte) (out, reply []byte) {
+// rewriteRequest prefixes the request id, records the request as waiting for
+// its response, strips the cross-server fields of client.action, and checks
+// requests that create an SSH agent tunnel. If it answers a request itself,
+// it returns that response as reply. Messages it can't parse, or without an
+// id, go through unchanged, so the server reports the protocol error as it
+// would without prexy; no response to them can reach the client.
+//
+// Every request passed on is recorded, so one that can't be is not passed
+// on: past maxPendingRequests prexy answers with an error, and an id that
+// is still waiting ends the connection, as the server would. Two requests
+// with one id would leave it open which response answers which, and so
+// whether a client.action result gets filtered.
+func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(data, &m) != nil {
-		return data, nil
+		return data, nil, nil
 	}
 	var id, method string
 	if json.Unmarshal(m["id"], &id) != nil || id == "" {
-		return data, nil
+		return data, nil, nil
 	}
 	json.Unmarshal(m["method"], &method)
 	upID := clientIDPrefix + id
 	m["id"], _ = json.Marshal(upID)
+	kind := requestPlain
 	if method == "session.new_block" {
 		if p, ok := agentTunnelRequest(m["payload"]); ok {
 			if !r.up.cfg.Allows("ssh-agent") {
 				r.log.Warn("refused SSH agent forward", "upstream", r.up.cfg.Name)
-				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name))
+				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name)), nil
 			}
 			// The owner's local agent path is for display only; keep it private.
 			m["payload"] = p
-			r.agentReqs.Store(upID, true)
+			kind = requestAgent
 		}
 	}
 	if method == "client.action" {
-		r.actionReqs.Store(upID, true)
+		kind = requestAction
 		var p map[string]json.RawMessage
 		if json.Unmarshal(m["payload"], &p) == nil && (p["servers"] != nil || p["server"] != nil) {
 			delete(p, "servers")
@@ -229,11 +238,19 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte) {
 			r.log.Info("stripped cross-server fields from client.action", "upstream", r.up.cfg.Name)
 		}
 	}
-	out, err := json.Marshal(m)
-	if err != nil {
-		return data, nil
+	if out, err = json.Marshal(m); err != nil {
+		return nil, r.localError(id, codeInternal, 500, "prexy could not pass the request on; nothing was done."), nil
 	}
-	return out, nil
+	switch err := r.reqs.add(upID, kind); err {
+	case nil:
+		return out, nil, nil
+	case errTooManyRequests:
+		r.log.Warn("refused a client request: too many wait for the upstream's response", "upstream", r.up.cfg.Name, "limit", maxPendingRequests, "method", safeName(method))
+		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("prexy: %d requests are waiting for an answer from host %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
+	default:
+		r.log.Warn("closed the connection: the client reused the id of a request that waits for its response", "upstream", r.up.cfg.Name)
+		return nil, nil, &closeError{websocket.StatusProtocolError, "protocol error"}
+	}
 }
 
 // agentTunnelRequest reports whether a session.new_block payload creates an
@@ -296,7 +313,9 @@ func (r *relay) serverToClient(ctx context.Context) error {
 		if welcomed {
 			out, err = r.fromServer(ctx, data)
 		} else {
-			out, err = r.welcome(data)
+			if out, err = r.welcome(data); err != nil {
+				r.log.Warn("refused upstream welcome", "upstream", r.up.cfg.Name, "reason", err)
+			}
 			welcomed = true
 		}
 		if err != nil {
@@ -319,13 +338,15 @@ func (r *relay) fromServer(ctx context.Context, data []byte) ([]byte, error) {
 	}
 	switch m.Type {
 	case "welcome":
-		return nil, &errHandshake{websocket.StatusProtocolError, "the host sent a second welcome"}
+		err := &closeError{websocket.StatusProtocolError, "the host sent a second welcome"}
+		r.log.Warn("refused upstream welcome", "upstream", r.up.cfg.Name, "reason", err)
+		return nil, err
 	case "response":
 		return r.response(ctx, &m), nil
 	case "event":
-		return r.event(ctx, &m), nil
+		return r.event(ctx, &m)
 	}
-	r.log.Warn("dropped unknown message from upstream", "upstream", r.up.cfg.Name, "type", m.Type)
+	r.warn("dropped unknown message from upstream", "type", safeName(m.Type))
 	return nil, nil
 }
 
@@ -333,7 +354,7 @@ func (r *relay) fromServer(ctx context.Context, data []byte) ([]byte, error) {
 // it reaches the client. So that neither side waits, prexy refuses a request
 // the message makes of the client, and fails the client request it answers.
 func (r *relay) unreadable(ctx context.Context, data []byte, cause error) []byte {
-	r.log.Warn("dropped malformed message from upstream", "upstream", r.up.cfg.Name, "err", cause)
+	r.warn("dropped malformed message from upstream", "err", cause)
 	// Read leniently from here on: this only finds whom to tell.
 	var m serverMessage
 	if json.Unmarshal(data, &m) != nil {
@@ -341,22 +362,20 @@ func (r *relay) unreadable(ctx context.Context, data []byte, cause error) []byte
 	}
 	switch m.Type {
 	case "event":
+		// Its seq, if it has one, shows as a gap before the next event.
 		r.refuseUnread(ctx, m.Payload)
-		r.drop(&m)
 	case "response":
-		return r.failResponse(m.ID)
+		if _, ok := r.reqs.take(m.ID); ok {
+			return r.failResponse(m.ID)
+		}
 	}
 	return nil
 }
 
-// failResponse answers a client request whose response prexy can't pass on.
+// failResponse answers a client request, which the caller took from r.reqs,
+// whose response prexy can't pass on.
 func (r *relay) failResponse(upID string) []byte {
-	r.agentReqs.Delete(upID)
-	r.actionReqs.Delete(upID)
-	id, ok := strings.CutPrefix(upID, clientIDPrefix)
-	if !ok {
-		return nil
-	}
+	id := strings.TrimPrefix(upID, clientIDPrefix)
 	return r.localError(id, codeInternal, 502, fmt.Sprintf("prexy could not read the answer of host %q and dropped it.", r.up.cfg.Name))
 }
 
@@ -396,10 +415,10 @@ type welcomeMessage struct {
 func (r *relay) welcome(data []byte) ([]byte, error) {
 	var w welcomeMessage
 	if err := decodeMessage(data, &w); err != nil || w.Type != "welcome" || w.Protocol != rex.ControlSubprotocol {
-		return nil, &errHandshake{websocket.StatusProtocolError, "the host did not start with a valid welcome"}
+		return nil, &closeError{websocket.StatusProtocolError, "the host did not start with a valid welcome"}
 	}
 	if w.APIRevision != rex.APIRevision {
-		return nil, &errHandshake{websocket.StatusPolicyViolation, fmt.Sprintf("no common API revision: prexy needs %d, the connection uses %d", rex.APIRevision, w.APIRevision)}
+		return nil, &closeError{websocket.StatusPolicyViolation, fmt.Sprintf("no common API revision: prexy needs %d, the connection uses %d", rex.APIRevision, w.APIRevision)}
 	}
 	if w.Client != nil {
 		r.clientID.Store(w.Client.ID)
@@ -411,52 +430,46 @@ func (r *relay) welcome(data []byte) ([]byte, error) {
 	return r.encode(w), nil
 }
 
-// clientSeq maps an upstream seq to the client's numbering, which leaves out
-// the events prexy dropped so the client still sees no gaps.
-func (r *relay) clientSeq(up int64) int64 {
-	n := sort.Search(len(r.dropped), func(i int) bool { return r.dropped[i] > up })
-	return up - int64(n)
-}
-
-// drop records that an event is not delivered.
-func (r *relay) drop(m *serverMessage) {
-	if m.Seq != nil {
-		r.dropped = append(r.dropped, *m.Seq)
-	}
-}
-
+// response passes on the response to a request the client is waiting on,
+// after the checks that request calls for. A response to anything else is
+// dropped: one that nothing asked for, or a second one to a request already
+// answered, by the upstream or by prexy.
 func (r *relay) response(ctx context.Context, m *serverMessage) []byte {
 	upID := m.ID
-	if strings.HasPrefix(upID, proxyIDPrefix) {
+	if r.replies.take(upID) {
 		if m.failed() {
-			r.log.Warn("upstream rejected prexy's reply", "upstream", r.up.cfg.Name, "error", string(m.Error))
+			r.warn("upstream rejected prexy's reply", "error", truncate(string(m.Error), 256))
 		}
 		return nil
 	}
-	orig, ok := strings.CutPrefix(upID, clientIDPrefix)
+	kind, ok := r.reqs.take(upID)
 	if !ok {
-		r.log.Warn("dropped response with unknown id", "upstream", r.up.cfg.Name)
+		r.warn("dropped response that answers no waiting request")
 		return nil
 	}
-	if m.Seq == nil {
-		r.log.Warn("dropped response without seq", "upstream", r.up.cfg.Name)
+	if m.Seq == nil || *m.Seq < 0 {
+		r.warn("dropped response without a valid seq")
 		return r.failResponse(upID)
 	}
-	seq := r.clientSeq(*m.Seq)
-	m.ID, m.Seq = orig, &seq
-	if _, isAgent := r.agentReqs.LoadAndDelete(upID); isAgent && !m.failed() {
+	seq := r.seqs.client(*m.Seq)
+	m.ID, m.Seq = strings.TrimPrefix(upID, clientIDPrefix), &seq
+	if kind == requestAgent && !m.failed() {
 		var p struct {
 			BlockID string `json:"block_id"`
 		}
 		if err := decode(m.Payload, &p); err != nil || checkID(p.BlockID, "block") != nil {
 			// The client must not take a tunnel for created that prexy will not serve.
-			r.log.Warn("dropped malformed answer to an SSH agent forward", "upstream", r.up.cfg.Name)
+			r.warn("dropped malformed answer to an SSH agent forward")
 			return r.failResponse(upID)
 		}
-		r.up.agentBlocks.add(r.me(), p.BlockID)
+		if !r.up.agentBlocks.add(r.me(), p.BlockID) {
+			// Without a client ID from the welcome there is no one to serve it for.
+			r.warn("dropped answer to an SSH agent forward: prexy could not record the tunnel", "block", p.BlockID, "client", truncate(r.me(), 64))
+			return r.failResponse(upID)
+		}
 		r.log.Info("SSH agent forward created", "upstream", r.up.cfg.Name, "block", p.BlockID, "client", r.me())
 	}
-	if _, isAction := r.actionReqs.LoadAndDelete(upID); isAction && m.Payload != nil {
+	if kind == requestAction && m.Payload != nil {
 		if m.Payload = r.filterActionResult(ctx, m.Payload); m.Payload == nil {
 			return r.failResponse(upID)
 		}
@@ -485,7 +498,7 @@ type queuedAction struct {
 func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage) json.RawMessage {
 	var p actionResult
 	if err := decode(payload, &p); err != nil {
-		r.log.Warn("dropped malformed client.action result", "upstream", r.up.cfg.Name, "err", err)
+		r.warn("dropped malformed client.action result", "err", err)
 		return nil
 	}
 	p.OrderedAfter, _ = strings.CutPrefix(p.OrderedAfter, clientIDPrefix)
@@ -493,18 +506,18 @@ func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage)
 	for _, q := range p.ClientActions {
 		var a queuedAction
 		if err := decode(q, &a); err != nil {
-			r.log.Warn("removed malformed queued client action", "upstream", r.up.cfg.Name, "err", err)
+			r.warn("removed malformed queued client action", "err", err)
 			continue
 		}
 		dctx, cancel := context.WithTimeout(ctx, decideTimeout)
 		v := r.up.auth.Decide(dctx, r.up.cfg, ActionRequest{Action: a.Action, Args: a.Args})
 		cancel()
 		if !v.Allowed() {
-			r.log.Warn("removed queued client action", "upstream", r.up.cfg.Name, "action", a.Action, "code", v.Code, "reason", v.Message)
+			r.warn("removed queued client action", "action", safeName(a.Action), "code", v.Code, "reason", v.Message)
 			continue
 		}
 		if b := r.encode(queuedAction{Action: a.Action, Args: v.Args}); b != nil {
-			r.log.Info("allowed queued client action", "upstream", r.up.cfg.Name, "action", a.Action)
+			r.note("allowed queued client action", "action", a.Action)
 			kept = append(kept, b)
 		}
 	}
@@ -512,12 +525,20 @@ func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage)
 	return r.encode(p)
 }
 
-// event decides whether an event reaches the client, and renumbers it.
-func (r *relay) event(ctx context.Context, m *serverMessage) []byte {
+// event decides whether an event reaches the client, and renumbers it. An
+// event whose seq is not higher than the one before ends the connection: the
+// upstream numbers events upwards, and prexy's translation of response seqs
+// depends on it.
+func (r *relay) event(ctx context.Context, m *serverMessage) ([]byte, error) {
 	if m.Seq == nil {
-		r.log.Warn("dropped event without seq", "upstream", r.up.cfg.Name)
+		r.warn("dropped event without seq")
 		r.refuseUnread(ctx, m.Payload)
-		return nil
+		return nil, nil
+	}
+	if !r.seqs.advance(*m.Seq) {
+		r.refuseUnread(ctx, m.Payload)
+		r.log.Warn("closed the connection: the upstream's event seq did not go up", "upstream", r.up.cfg.Name, "seq", *m.Seq, "last", r.seqs.last)
+		return nil, &closeError{websocket.StatusProtocolError, "the host sent events out of order"}
 	}
 	var payload json.RawMessage
 	class, name := classifyEvent(m.Payload)
@@ -542,14 +563,19 @@ func (r *relay) event(ctx context.Context, m *serverMessage) []byte {
 	}
 	if payload == nil {
 		if class != eventPerform && class != eventCallReq {
-			r.log.Warn("dropped event", "upstream", r.up.cfg.Name, "event", name)
+			r.warn("dropped event", "event", truncate(name, 128))
 		}
-		r.drop(m)
-		return nil
+		r.seqs.dropLast()
+		return nil, nil
 	}
-	seq := r.clientSeq(*m.Seq)
+	seq := r.seqs.delivered()
+	out := r.encode(serverMessage{Type: "event", Seq: &seq, Payload: payload})
+	if out == nil {
+		r.seqs.dropLast()
+		return nil, nil
+	}
 	r.lastSeq.Store(seq)
-	return r.encode(serverMessage{Type: "event", Seq: &seq, Payload: payload})
+	return out, nil
 }
 
 // performEvent is the payload of client_perform_requested. An allowed
@@ -589,7 +615,7 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 		err = decode(ev.Payload.Requester, &who)
 	}
 	if err != nil || ev.Payload.CallID == "" {
-		r.log.Warn("dropped malformed client_perform_requested", "upstream", r.up.cfg.Name, "err", err)
+		r.warn("dropped malformed client_perform_requested", "err", err)
 		r.refuseUnread(ctx, payload)
 		return nil
 	}
@@ -598,12 +624,12 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 	v := r.up.auth.Decide(dctx, r.up.cfg, ActionRequest{Action: p.Action, Args: p.Args, SessionID: p.SessionID, BlockID: p.BlockID})
 	cancel()
 	attrs := []any{
-		"upstream", r.up.cfg.Name, "action", p.Action, "origin", p.Origin,
-		"requester", who.ClientID, "requester_name", who.Info.Name,
-		"principal", who.Principal.Kind + ":" + who.Principal.Display,
+		"action", safeName(p.Action), "origin", truncate(p.Origin, 64),
+		"requester", truncate(who.ClientID, 128), "requester_name", truncate(who.Info.Name, 128),
+		"principal", truncate(who.Principal.Kind+":"+who.Principal.Display, 128),
 	}
 	if !v.Allowed() {
-		r.log.Warn("refused client action", append(attrs, "code", v.Code, "reason", v.Message)...)
+		r.warn("refused client action", append(attrs, "code", v.Code, "reason", v.Message)...)
 		r.reply(ctx, p.CallID, v)
 		return nil
 	}
@@ -616,7 +642,7 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 		r.reply(ctx, p.CallID, deny(codeInternal, "prexy could not pass the request on; nothing was done."))
 		return nil
 	}
-	r.log.Info("allowed client action", attrs...)
+	r.note("allowed client action", attrs...)
 	return out
 }
 
@@ -629,11 +655,11 @@ func (r *relay) refuseCall(ctx context.Context, payload json.RawMessage) {
 		} `json:"payload"`
 	}
 	if err := decode(payload, &ev); err != nil || ev.Payload.CallID == "" {
-		r.log.Warn("dropped malformed client_call_requested", "upstream", r.up.cfg.Name, "err", err)
+		r.warn("dropped malformed client_call_requested", "err", err)
 		r.refuseUnread(ctx, payload)
 		return
 	}
-	r.log.Warn("refused cross-server call", "upstream", r.up.cfg.Name, "server", ev.Payload.Server, "method", ev.Payload.Method)
+	r.warn("refused cross-server call", "server", truncate(ev.Payload.Server, 128), "method", safeName(ev.Payload.Method))
 	r.reply(ctx, ev.Payload.CallID, deny(codeRefused, "prexy does not make calls on other servers for a remote host; nothing was done."))
 }
 
@@ -656,16 +682,25 @@ func (r *relay) refuseUnread(ctx context.Context, event json.RawMessage) {
 	}
 }
 
-// reply answers a call with client.reply as a request of prexy's own.
+// reply answers a call with client.reply as a request of prexy's own. Only
+// serverToClient calls it.
 func (r *relay) reply(ctx context.Context, callID string, v Verdict) {
-	id := proxyIDPrefix + strconv.FormatInt(r.nextProxyID.Add(1), 10)
+	id := r.replies.add()
 	b, _ := json.Marshal(map[string]any{
 		"type": "request", "id": id, "method": "client.reply",
 		"payload": map[string]any{"call_id": callID, "error": map[string]string{"code": v.Code, "message": v.Message}},
 	})
 	if err := r.server.Write(ctx, websocket.MessageText, b); err != nil {
-		r.log.Warn("could not send refusal", "upstream", r.up.cfg.Name, "err", err)
+		r.warn("could not send refusal", "err", err)
 	}
+}
+
+// truncate shortens a string from the upstream for the log.
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
 }
 
 func (r *relay) me() string {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codetales/prexy/internal/config"
 )
@@ -173,5 +174,137 @@ func TestDecideRebuildsArgs(t *testing.T) {
 	v := auth.Decide(context.Background(), up, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessB + `"}`)})
 	if v.Allowed() || v.Args != nil {
 		t.Errorf("refused action has arguments: %+v", v)
+	}
+}
+
+// testClock is a clock a test moves by hand.
+type testClock struct{ t time.Time }
+
+func (c *testClock) now() time.Time { return c.t }
+
+func (c *testClock) advance(d time.Duration) { c.t = c.t.Add(d) }
+
+func newTestClock(a *Authorizer) *testClock {
+	c := &testClock{t: time.Unix(1_800_000_000, 0)}
+	a.now = c.now
+	return c
+}
+
+func selectSession(id string) ActionRequest {
+	return ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + id + `"}`)}
+}
+
+// A list of sessions longer than prexy checks is not cut short: the decision
+// it is needed for is a refusal, whichever host sent it.
+func TestDecideListTooLong(t *testing.T) {
+	long := append(testSessions(0, maxListedIDs), sessA)
+	for _, host := range []string{"a", "b"} {
+		auth, up, fi := newTestAuth(t, "session.select")
+		fi.sessions[host] = long
+		v := auth.Decide(context.Background(), up, selectSession(sessA))
+		if v.Allowed() || !strings.HasSuffix(v.Message, "nothing was done.") {
+			t.Fatalf("host %s lists %d sessions: %+v, want a refusal", host, len(long), v)
+		}
+		if host == "b" && !strings.Contains(v.Message, `host "b"`) {
+			t.Errorf("the refusal does not name the host: %s", v.Message)
+		}
+		if n := len(auth.known[host].sessionsOrNil()); n != 0 {
+			t.Errorf("%d sessions of the overlong list were kept", n)
+		}
+		// The longest list prexy accepts is checked in full.
+		fi.sessions[host] = long[1:]
+		if v := auth.Decide(context.Background(), up, selectSession(sessA)); v.Allowed() != (host == "a") {
+			t.Fatalf("host %s lists %d sessions, the claimed one last: %+v", host, len(long)-1, v)
+		}
+	}
+}
+
+func (inv *inventory) sessionsOrNil() map[string]time.Time {
+	if inv == nil {
+		return nil
+	}
+	return inv.sessions
+}
+
+// A session another host listed stays that host's for a while after the host
+// stops listing it, then is forgotten.
+func TestDecideSessionRetention(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	clock := newTestClock(auth)
+	decide := func() Verdict { return auth.Decide(context.Background(), up, selectSession(sessB)) }
+	auth.Decide(context.Background(), up, selectSession(sessA)) // host b lists sessB
+	fi.sessions["a"] = append(fi.sessions["a"], sessB)
+	fi.sessions["b"] = nil
+	if v := decide(); v.Code != codeRefused {
+		t.Fatalf("just after host b stopped listing it: %+v, want refused", v)
+	}
+	clock.advance(sessionRetention - time.Second)
+	if v := decide(); v.Code != codeRefused {
+		t.Fatalf("within the retention: %+v, want refused", v)
+	}
+	// While host b can't be asked, nothing it listed is forgotten.
+	fi.down["b"] = true
+	clock.advance(10 * sessionRetention)
+	if v := decide(); v.Code != codeRefused {
+		t.Fatalf("host b unreachable: %+v, want refused", v)
+	}
+	fi.down["b"] = false
+	if v := decide(); !v.Allowed() {
+		t.Fatalf("after the retention: %+v, want allowed", v)
+	}
+	if n := len(auth.known["b"].sessions); n != 0 {
+		t.Fatalf("%d sessions of host b still remembered", n)
+	}
+}
+
+// A host that lists more sessions over time than prexy remembers makes prexy
+// forget some. While it can't tell which, it refuses every session another
+// host claims, and it never keeps more than the limit.
+func TestDecideSessionHistoryBounded(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	clock := newTestClock(auth)
+	decide := func(id string) Verdict { return auth.Decide(context.Background(), up, selectSession(id)) }
+	first := testSession(0)
+	fi.sessions["a"] = append(fi.sessions["a"], first)
+	for i := 0; len(auth.known["b"].sessionsOrNil()) < maxKnownSessions; i++ {
+		fi.sessions["b"] = testSessions(i*maxListedIDs, (i+1)*maxListedIDs)
+		// Host a claims a session host b listed first.
+		if v := decide(first); v.Code != codeRefused {
+			t.Fatalf("listing %d: %+v, want refused", i, v)
+		}
+		clock.advance(time.Second)
+	}
+	// The next listing doesn't fit. Whatever is forgotten, nothing is allowed.
+	fi.sessions["b"] = testSessions(1_000_000, 1_000_000+maxListedIDs)
+	for _, id := range []string{first, sessA} {
+		v := decide(id)
+		if v.Allowed() || !strings.Contains(v.Message, `host "b"`) || !strings.HasSuffix(v.Message, "nothing was done.") {
+			t.Fatalf("over the limit, %s: %+v, want a refusal that names host b", id, v)
+		}
+	}
+	if n := len(auth.known["b"].sessions); n > maxKnownSessions {
+		t.Fatalf("%d sessions remembered, limit %d", n, maxKnownSessions)
+	}
+	for _, id := range fi.sessions["b"] {
+		if _, ok := auth.known["b"].sessions[id]; !ok {
+			t.Fatalf("forgot %s, which host b lists now", id)
+		}
+	}
+	// It stays so until what was forgotten would have been forgotten anyway.
+	fi.sessions["b"] = []string{sessB}
+	clock.advance(sessionRetention - time.Second)
+	if v := decide(sessA); v.Allowed() {
+		t.Fatalf("before the retention has passed: %+v", v)
+	}
+	clock.advance(2 * time.Second)
+	if v := decide(sessA); !v.Allowed() {
+		t.Fatalf("after the retention has passed: %+v", v)
+	}
+	clock.advance(sessionRetention + time.Second)
+	if v := decide(first); !v.Allowed() {
+		t.Fatalf("a session host b stopped listing long ago: %+v", v)
+	}
+	if n := len(auth.known["b"].sessions); n != 1 {
+		t.Fatalf("%d sessions of host b remembered, want 1", n)
 	}
 }
