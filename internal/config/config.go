@@ -48,6 +48,16 @@ type Upstream struct {
 	// SSHAgentSocket is the agent to forward with the ssh-agent permission,
 	// such as 1Password's socket. Empty means prexy's own SSH_AUTH_SOCK.
 	SSHAgentSocket string `toml:"ssh_agent_socket"`
+	// MayBeOffline says what to do for the other upstreams while this one
+	// can't be reached. Before prexy lets another upstream select a
+	// session, it checks that the session isn't one of this upstream's. By
+	// default it refuses when it can't ask and its last list of this
+	// upstream's sessions is missing or more than a few minutes old. Set
+	// for a host that is often off, prexy goes by the last list instead,
+	// whatever its age, and by nothing if there is none: sessions of this
+	// upstream that prexy hasn't seen are then not told apart from the
+	// other upstream's own.
+	MayBeOffline bool `toml:"may_be_offline"`
 }
 
 // DefaultPath returns ~/.config/prexy/config.toml, honouring XDG_CONFIG_HOME.

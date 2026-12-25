@@ -28,6 +28,7 @@ permissions = ["session.select"]
 name = "sandbox"
 listen = "[::1]:7302"
 endpoint = "unix:///tmp/rex-sandbox.sock"
+may_be_offline = true
 
 [[upstream]]
 name = "boxy"
@@ -40,6 +41,9 @@ command = ["sbx", "exec", "boxy", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000
 	if ep, err := c.Upstreams[2].Target(); err != nil || ep.Scheme != "exec" || ep.Command[0] != "sbx" {
 		t.Fatalf("command upstream: %+v, %v", ep, err)
 	}
+	if c.Upstreams[0].MayBeOffline || !c.Upstreams[1].MayBeOffline {
+		t.Fatalf("may_be_offline: %+v", c.Upstreams)
+	}
 	if len(c.Upstreams) != 3 || !c.Upstreams[0].Allows("session.select") || c.Upstreams[1].Allows("session.select") {
 		t.Fatalf("unexpected config %+v", c)
 	}
@@ -50,6 +54,8 @@ func TestLoadErrors(t *testing.T) {
 	tests := map[string]string{
 		"empty":                "",
 		"unknown key":          base + "colour = \"red\"\n",
+		"may_be_offline text":  base + "may_be_offline = \"yes\"\n",
+		"may_be_offline typo":  base + "may_be_ofline = true\n",
 		"no name":              "[[upstream]]\nlisten = \"127.0.0.1:1\"\nendpoint = \"http://h:1\"\n",
 		"public listen":        strings.Replace(base, "127.0.0.1", "0.0.0.0", 1),
 		"hostname listen":      strings.Replace(base, "127.0.0.1", "example.com", 1),

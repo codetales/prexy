@@ -245,7 +245,7 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 	case nil:
 		return out, nil, nil
 	case errTooManyRequests:
-		r.log.Warn("refused a client request: too many wait for the upstream's response", "upstream", r.up.cfg.Name, "limit", maxPendingRequests, "method", safeName(method))
+		r.log.Warn("refused a client request: too many wait for the upstream's response", "upstream", r.up.cfg.Name, "limit", maxPendingRequests, "method", truncate(method, 64))
 		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("prexy: %d requests are waiting for an answer from host %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
 	default:
 		r.log.Warn("closed the connection: the client reused the id of a request that waits for its response", "upstream", r.up.cfg.Name)
@@ -346,7 +346,7 @@ func (r *relay) fromServer(ctx context.Context, data []byte) ([]byte, error) {
 	case "event":
 		return r.event(ctx, &m)
 	}
-	r.warn("dropped unknown message from upstream", "type", safeName(m.Type))
+	r.warn("dropped unknown message from upstream", "type", truncate(m.Type, 64))
 	return nil, nil
 }
 
@@ -513,11 +513,11 @@ func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage)
 		v := r.up.auth.Decide(dctx, r.up.cfg, ActionRequest{Action: a.Action, Args: a.Args})
 		cancel()
 		if !v.Allowed() {
-			r.warn("removed queued client action", "action", safeName(a.Action), "code", v.Code, "reason", v.Message)
+			r.warn("removed queued client action", v.logged("action", truncate(a.Action, 64), "code", v.Code, "reason", v.Message)...)
 			continue
 		}
 		if b := r.encode(queuedAction{Action: a.Action, Args: v.Args}); b != nil {
-			r.note("allowed queued client action", "action", a.Action)
+			r.note("allowed queued client action", v.logged("action", truncate(a.Action, 64))...)
 			kept = append(kept, b)
 		}
 	}
@@ -624,12 +624,12 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 	v := r.up.auth.Decide(dctx, r.up.cfg, ActionRequest{Action: p.Action, Args: p.Args, SessionID: p.SessionID, BlockID: p.BlockID})
 	cancel()
 	attrs := []any{
-		"action", safeName(p.Action), "origin", truncate(p.Origin, 64),
+		"action", truncate(p.Action, 64), "origin", truncate(p.Origin, 64),
 		"requester", truncate(who.ClientID, 128), "requester_name", truncate(who.Info.Name, 128),
 		"principal", truncate(who.Principal.Kind+":"+who.Principal.Display, 128),
 	}
 	if !v.Allowed() {
-		r.warn("refused client action", append(attrs, "code", v.Code, "reason", v.Message)...)
+		r.warn("refused client action", v.logged(append(attrs, "code", v.Code, "reason", v.Message)...)...)
 		r.reply(ctx, p.CallID, v)
 		return nil
 	}
@@ -642,7 +642,7 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 		r.reply(ctx, p.CallID, deny(codeInternal, "prexy could not pass the request on; nothing was done."))
 		return nil
 	}
-	r.note("allowed client action", attrs...)
+	r.note("allowed client action", v.logged(attrs...)...)
 	return out
 }
 
@@ -659,7 +659,7 @@ func (r *relay) refuseCall(ctx context.Context, payload json.RawMessage) {
 		r.refuseUnread(ctx, payload)
 		return
 	}
-	r.warn("refused cross-server call", "server", truncate(ev.Payload.Server, 128), "method", safeName(ev.Payload.Method))
+	r.warn("refused cross-server call", "server", truncate(ev.Payload.Server, 128), "method", truncate(ev.Payload.Method, 64))
 	r.reply(ctx, ev.Payload.CallID, deny(codeRefused, "prexy does not make calls on other servers for a remote host; nothing was done."))
 }
 

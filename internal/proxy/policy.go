@@ -32,10 +32,22 @@ type Verdict struct {
 	// Args are an allowed action's arguments, rebuilt from the values that
 	// were checked. The client is sent these, never the upstream's own bytes.
 	Args json.RawMessage
+	// Peers says, for the log, how current prexy's knowledge of each other
+	// upstream's sessions was when it decided, such as "b=live c=cached(41s)".
+	// It is empty for a decision that didn't depend on them.
+	Peers string
 }
 
 // Allowed reports whether the verdict permits the action.
 func (v Verdict) Allowed() bool { return v.allowed }
+
+// logged returns attrs for a log line about the verdict, with Peers if set.
+func (v Verdict) logged(attrs ...any) []any {
+	if v.Peers != "" {
+		attrs = append(attrs, "peers", v.Peers)
+	}
+	return attrs
+}
 
 // allow permits an action with the arguments args, which json.Marshal must accept.
 func allow(args any) Verdict {
@@ -59,6 +71,11 @@ type ActionRequest struct {
 	SessionID string
 	BlockID   string
 }
+
+// ErrUnreachable is the error, or wrapped in the error, of an Inspector
+// query that could not connect to the upstream. Any other error means the
+// upstream was reached and didn't answer usefully.
+var ErrUnreachable = errors.New("upstream unreachable")
 
 // Inspector reads an upstream's state over a connection of prexy's own.
 type Inspector interface {
@@ -197,19 +214,25 @@ func checkSessionSelect(ctx context.Context, a *Authorizer, up *config.Upstream,
 	if err != nil {
 		return invalid(err)
 	}
-	if v := a.scopeSession(ctx, up, req, sid, wid); !v.Allowed() {
-		return v
+	scope := a.scopeSession(ctx, up, req, sid, wid)
+	if !scope.Allowed() {
+		return scope
 	}
 	args := map[string]string{"session_id": sid}
 	if wid != "" {
 		args["window_id"] = wid
 	}
-	return allow(args)
+	v := allow(args)
+	v.Peers = scope.Peers
+	return v
 }
 
 // scopeSession checks that sessionID (and windowID and the envelope, if set)
 // belong to upstream up and to no other upstream prexy knows. It allows
 // without arguments, which are the caller's to set.
+//
+// The session must be in the list upstream up gives now. For the other
+// upstreams, see checkPeers.
 func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req ActionRequest, sessionID, windowID string) Verdict {
 	if req.SessionID != "" && checkID(req.SessionID, "session") != nil ||
 		req.BlockID != "" && checkID(req.BlockID, "block") != nil {
@@ -233,8 +256,9 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 		}
 		ids = append(ids, sid)
 	}
-	if v := a.checkPeers(ctx, up, ids); !v.Allowed() {
-		return v
+	peers := a.checkPeers(ctx, up, ids)
+	if !peers.Allowed() {
+		return peers
 	}
 	if windowID != "" {
 		wins, err := a.inspect.Windows(ctx, up.Name, sessionID)
@@ -254,52 +278,163 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 			return deny(codeRefused, "prexy: that block is not in a session of host %q; nothing was done.", up.Name)
 		}
 	}
-	return allow(nil)
+	return peers
 }
 
-// checkPeers checks that no other upstream has a session with one of ids,
-// which upstream up lists as its own. Every other upstream is asked for its
-// sessions now; one that doesn't answer is judged by the sessions it listed
-// before. It allows without arguments, like scopeSession.
-func (a *Authorizer) checkPeers(ctx context.Context, up *config.Upstream, ids []string) Verdict {
-	var wg sync.WaitGroup
-	errs := make([]error, len(a.upstreams))
-	for i, u := range a.upstreams {
-		if u.Name == up.Name {
-			continue
+// peerState says how current prexy's knowledge of another upstream's sessions
+// is when it decides whether a session could be that upstream's.
+type peerState int
+
+const (
+	// peerLive: the upstream listed its sessions for this decision.
+	peerLive peerState = iota
+	// peerCached: the upstream could not be reached now, and listed its
+	// sessions earlier. Sessions it has made since are not known.
+	peerCached
+	// peerUnknown: the upstream could not be reached now and has never
+	// listed its sessions. That is not an upstream without sessions.
+	peerUnknown
+	// peerInvalid: the upstream was reached and did not give a list prexy
+	// can use, such as a malformed or overlong one, or none in time.
+	peerInvalid
+)
+
+// inventoryFresh is how old the last listing of an upstream that can't be
+// reached may be and still count as its sessions: long enough to ride out a
+// dropped connection or a restart, short enough that what is not known is
+// only the sessions it made in the last two minutes. prexy lists an
+// upstream's sessions only for a decision, so after a quiet spell the last
+// listing is older than this, and an upstream that is unreachable then is
+// refused for at once.
+const inventoryFresh = 2 * time.Minute
+
+// peer is what one decision knows of another upstream's sessions.
+type peer struct {
+	up    *config.Upstream
+	state peerState
+	age   time.Duration // for peerCached: since the upstream last listed its sessions
+	err   error         // why it is not peerLive
+}
+
+// String describes the peer for the log.
+func (p peer) String() string {
+	switch p.state {
+	case peerLive:
+		return p.up.Name + "=live"
+	case peerCached:
+		return fmt.Sprintf("%s=cached(%s)", p.up.Name, p.age.Round(time.Second))
+	case peerUnknown:
+		return p.up.Name + "=unknown"
+	}
+	return p.up.Name + "=invalid"
+}
+
+// usable reports whether what prexy knows of the peer's sessions is enough
+// to decide on, and if not, why, as the end of a sentence about a session.
+//
+// A live listing is. A cached one is while it is fresh. Past that, and for
+// an upstream never listed, the sessions it has now are not known, and prexy
+// refuses unless the upstream is configured as one that may be offline: then
+// it goes by the sessions listed last, if any. An upstream that was reached
+// but gave no usable list is never passed over, so an overlong or malformed
+// list can't make its sessions look like nobody's.
+func (p peer) usable() (ok bool, why string) {
+	switch p.state {
+	case peerLive:
+		return true, ""
+	case peerCached:
+		if p.age <= inventoryFresh || p.up.MayBeOffline {
+			return true, ""
 		}
+		return false, fmt.Sprintf("host %q can't be reached, and prexy last saw its sessions %s ago", p.up.Name, p.age.Round(time.Second))
+	case peerUnknown:
+		if p.up.MayBeOffline {
+			return true, ""
+		}
+		return false, fmt.Sprintf("host %q can't be reached, and prexy has not seen its sessions since it started", p.up.Name)
+	}
+	if errors.Is(p.err, errTooLong) {
+		return false, fmt.Sprintf("host %q lists more sessions than prexy checks (%d)", p.up.Name, maxListedIDs)
+	}
+	return false, fmt.Sprintf("host %q did not give prexy a list of its sessions that it can use", p.up.Name)
+}
+
+// peers asks every upstream but self for its sessions, records the answers,
+// and returns what is now known of each.
+func (a *Authorizer) peers(ctx context.Context, self string) []peer {
+	var wg sync.WaitGroup
+	var peers []peer
+	for _, u := range a.upstreams {
+		if u.Name != self {
+			peers = append(peers, peer{up: u})
+		}
+	}
+	for i := range peers {
 		wg.Add(1)
-		go func() {
+		go func(p *peer) {
 			defer wg.Done()
 			cctx, cancel := context.WithTimeout(ctx, a.peerTimeout)
 			defer cancel()
-			ids, err := a.listSessions(cctx, u.Name)
+			ids, err := a.listSessions(cctx, p.up.Name)
 			if err == nil {
-				a.record(u.Name, ids)
+				a.record(p.up.Name, ids)
 			}
-			errs[i] = err
-		}()
+			p.err = err
+		}(&peers[i])
 	}
 	wg.Wait()
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for i, u := range a.upstreams {
-		if u.Name == up.Name {
-			continue
+	for i := range peers {
+		p := &peers[i]
+		inv := a.known[p.up.Name]
+		switch {
+		case p.err == nil:
+			p.state = peerLive
+		case !errors.Is(p.err, ErrUnreachable):
+			p.state = peerInvalid
+		case inv == nil:
+			p.state = peerUnknown
+		default:
+			p.state, p.age = peerCached, now.Sub(inv.listed)
 		}
-		if errors.Is(errs[i], errTooLong) {
-			// A list cut short would make its sessions look like nobody's.
-			return deny(codeRefused, "prexy can't tell whose that session is: host %q lists more sessions than prexy checks (%d); nothing was done.", u.Name, maxListedIDs)
+	}
+	return peers
+}
+
+// checkPeers checks that no other upstream has a session with one of ids,
+// which upstream up lists as its own. It refuses when it can't tell: see
+// peer.usable. It allows without arguments, like scopeSession. Either way
+// the verdict says how each peer was checked.
+func (a *Authorizer) checkPeers(ctx context.Context, up *config.Upstream, ids []string) Verdict {
+	peers := a.peers(ctx, up.Name)
+	v := a.judgePeers(up, peers, ids)
+	for i, p := range peers {
+		if i > 0 {
+			v.Peers += " "
 		}
-		inv := a.known[u.Name]
+		v.Peers += p.String()
+	}
+	return v
+}
+
+func (a *Authorizer) judgePeers(up *config.Upstream, peers []peer, ids []string) Verdict {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, p := range peers {
+		if ok, why := p.usable(); !ok {
+			return deny(codeRefused, "prexy can't tell whose that session is: %s; nothing was done.", why)
+		}
+		inv := a.known[p.up.Name]
 		if inv == nil {
-			continue
+			continue // never listed, and configured as one that may be offline
 		}
 		if now.Before(inv.incompleteUntil) {
 			// Some of the sessions it listed were forgotten, so whether
 			// it had one of ids can't be told: refuse.
-			return deny(codeRefused, "prexy can't tell whose that session is: host %q has listed more sessions than prexy remembers (%d). Try again later; nothing was done.", u.Name, maxKnownSessions)
+			return deny(codeRefused, "prexy can't tell whose that session is: host %q has listed more sessions than prexy remembers (%d). Try again later; nothing was done.", p.up.Name, maxKnownSessions)
 		}
 		for _, sid := range ids {
 			if _, ok := inv.sessions[sid]; ok {
@@ -337,8 +472,11 @@ const (
 	sessionRetention = time.Hour
 )
 
-// inventory is what prexy knows of one upstream's sessions.
+// inventory is what prexy knows of one upstream's sessions. There is none
+// for an upstream that has never listed them.
 type inventory struct {
+	// listed is when the upstream last listed its sessions.
+	listed time.Time
 	// sessions holds the IDs the upstream has listed, and for each when it
 	// was first missing from a listing since; the zero time while listed.
 	sessions map[string]time.Time
@@ -362,6 +500,7 @@ func (a *Authorizer) record(upstream string, ids []string) {
 		inv = &inventory{sessions: map[string]time.Time{}}
 		a.known[upstream] = inv
 	}
+	inv.listed = now
 	for id, missing := range inv.sessions {
 		switch {
 		case missing.IsZero():
