@@ -34,7 +34,7 @@ const (
 	// free. Sessions beyond it get no agent until the next snapshot.
 	maxAgentWaiting = maxAgentForwardersPerHost
 	// maxSnapshotSessions bounds a session snapshot. A larger one is refused
-	// whole, like a malformed one.
+	// whole, like a malformed one; see decodeSessionList.
 	maxSnapshotSessions = 1024
 	// agentSpawnBurst and agentSpawnEvery bound how often one host's
 	// supervisor starts a process: a full complement at once, such as at
@@ -154,13 +154,23 @@ func (s *agentSupervisor) watch(ctx context.Context) error {
 		conn.CloseNow()
 		return err
 	}
-	defer c.Close()
+	// After input that isn't valid the upstream gets no goodbye: waiting for
+	// its answer to one would hold up the next watch.
+	invalid := false
+	defer func() {
+		if invalid {
+			c.Conn.CloseNow()
+		} else {
+			c.Close()
+		}
+	}()
 	res, err := c.Call(ctx, "session.attach_all", map[string]string{"event_scope": "session"})
 	if err != nil {
 		return err
 	}
-	sessions, err := decodeSessionSnapshot(res)
+	sessions, err := decodeSessionList(res)
 	if err != nil {
+		invalid = true
 		return fmt.Errorf("invalid session snapshot: %w", err)
 	}
 	s.reconcile(ctx, sessions)
@@ -174,6 +184,9 @@ func (s *agentSupervisor) watch(ctx context.Context) error {
 			s.startWaiting(ctx)
 		case m, ok := <-c.Events:
 			if !ok {
+				// The connection ended, or the upstream sent a message
+				// that isn't one; the client stops reading at either.
+				invalid = true
 				return errConnClosed
 			}
 			// An event that doesn't decode may have been a session coming or
@@ -182,6 +195,7 @@ func (s *agentSupervisor) watch(ctx context.Context) error {
 			// The retry delay bounds what that costs.
 			typ, id, err := decodeSessionEvent(m.Payload)
 			if err != nil {
+				invalid = true
 				return fmt.Errorf("invalid session event: %w", err)
 			}
 			switch typ {
@@ -201,42 +215,10 @@ func (connClosedError) Error() string { return "connection closed" }
 var errConnClosed error = connClosedError{}
 
 // decodeUpstream decodes JSON sent by the upstream, strictly: see
-// decodeMessage. Every decode in this file goes through it.
+// decodeMessage. Every decode in this file goes through it or through
+// decodeSessionList.
 func decodeUpstream(data []byte, v any) error {
 	return decodeMessage(data, v)
-}
-
-// decodeSessionSnapshot returns the session IDs of a session.attach_all
-// result, or an error unless all of it is valid: the upstream's sessions are
-// then unknown, which is not the same as there being none.
-func decodeSessionSnapshot(res json.RawMessage) ([]string, error) {
-	var list struct {
-		Sessions []struct {
-			SessionID string `json:"session_id"`
-		} `json:"sessions"`
-	}
-	if err := decodeUpstream(res, &list); err != nil {
-		return nil, err
-	}
-	if list.Sessions == nil {
-		return nil, errors.New("no sessions list")
-	}
-	if len(list.Sessions) > maxSnapshotSessions {
-		return nil, fmt.Errorf("more than %d sessions", maxSnapshotSessions)
-	}
-	ids := make([]string, 0, len(list.Sessions))
-	seen := make(map[string]bool, len(list.Sessions))
-	for i, sess := range list.Sessions {
-		if err := checkID(sess.SessionID, "session"); err != nil {
-			return nil, fmt.Errorf("sessions[%d]: %w", i, err)
-		}
-		if seen[sess.SessionID] {
-			return nil, fmt.Errorf("sessions[%d]: listed twice", i)
-		}
-		seen[sess.SessionID] = true
-		ids = append(ids, sess.SessionID)
-	}
-	return ids, nil
 }
 
 // decodeSessionEvent returns the type of an event and, for session_created

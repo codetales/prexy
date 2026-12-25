@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ const (
 	codeRefused    = "refused"
 	codeBadRequest = "bad_request"
 	codeNotFound   = "not_found"
+	codeConflict   = "conflict"
 	codeInternal   = "internal"
 )
 
@@ -85,13 +87,15 @@ type Authorizer struct {
 	// timeout bounds how long other upstreams may take to list their sessions.
 	peerTimeout time.Duration
 
+	now func() time.Time // time.Now, except in tests
+
 	mu    sync.Mutex
-	known map[string]map[string]bool // upstream name -> session IDs last seen there
+	known map[string]*inventory // by upstream name
 }
 
 // NewAuthorizer builds an Authorizer over all configured upstreams.
 func NewAuthorizer(ups []*config.Upstream, inspect Inspector) *Authorizer {
-	return &Authorizer{upstreams: ups, inspect: inspect, peerTimeout: 2 * time.Second, known: map[string]map[string]bool{}}
+	return &Authorizer{upstreams: ups, inspect: inspect, peerTimeout: 2 * time.Second, now: time.Now, known: map[string]*inventory{}}
 }
 
 // Decide authorizes one action request from upstream up.
@@ -214,20 +218,23 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 	if req.BlockID != "" && req.SessionID == "" {
 		return deny(codeBadRequest, "prexy: the request names a block without its session; nothing was done.")
 	}
-	own, err := a.inspect.Sessions(ctx, up.Name)
+	own, err := a.listSessions(ctx, up.Name)
 	if err != nil {
 		return deny(codeInternal, "prexy could not list the sessions of host %q; nothing was done.", up.Name)
 	}
-	a.remember(up.Name, own)
-	others := a.otherSessions(ctx, up.Name)
-
+	a.record(up.Name, own)
+	var ids []string
 	for _, sid := range []string{sessionID, req.SessionID} {
 		if sid == "" {
 			continue
 		}
-		if !contains(own, sid) || others[sid] {
+		if !contains(own, sid) {
 			return deny(codeRefused, "prexy: that session is not a session of host %q; nothing was done.", up.Name)
 		}
+		ids = append(ids, sid)
+	}
+	if v := a.checkPeers(ctx, up, ids); !v.Allowed() {
+		return v
 	}
 	if windowID != "" {
 		wins, err := a.inspect.Windows(ctx, up.Name, sessionID)
@@ -250,52 +257,134 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 	return allow(nil)
 }
 
-// otherSessions returns the session IDs every other upstream reports now, or
-// reported when last reachable.
-func (a *Authorizer) otherSessions(ctx context.Context, self string) map[string]bool {
+// checkPeers checks that no other upstream has a session with one of ids,
+// which upstream up lists as its own. Every other upstream is asked for its
+// sessions now; one that doesn't answer is judged by the sessions it listed
+// before. It allows without arguments, like scopeSession.
+func (a *Authorizer) checkPeers(ctx context.Context, up *config.Upstream, ids []string) Verdict {
 	var wg sync.WaitGroup
-	for _, u := range a.upstreams {
-		if u.Name == self {
+	errs := make([]error, len(a.upstreams))
+	for i, u := range a.upstreams {
+		if u.Name == up.Name {
 			continue
 		}
 		wg.Add(1)
-		go func(name string) {
+		go func() {
 			defer wg.Done()
 			cctx, cancel := context.WithTimeout(ctx, a.peerTimeout)
 			defer cancel()
-			if ids, err := a.inspect.Sessions(cctx, name); err == nil {
-				a.remember(name, ids)
+			ids, err := a.listSessions(cctx, u.Name)
+			if err == nil {
+				a.record(u.Name, ids)
 			}
-		}(u.Name)
+			errs[i] = err
+		}()
 	}
 	wg.Wait()
-	out := map[string]bool{}
+	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for name, set := range a.known {
-		if name == self {
+	for i, u := range a.upstreams {
+		if u.Name == up.Name {
 			continue
 		}
-		for id := range set {
-			out[id] = true
+		if errors.Is(errs[i], errTooLong) {
+			// A list cut short would make its sessions look like nobody's.
+			return deny(codeRefused, "prexy can't tell whose that session is: host %q lists more sessions than prexy checks (%d); nothing was done.", u.Name, maxListedIDs)
+		}
+		inv := a.known[u.Name]
+		if inv == nil {
+			continue
+		}
+		if now.Before(inv.incompleteUntil) {
+			// Some of the sessions it listed were forgotten, so whether
+			// it had one of ids can't be told: refuse.
+			return deny(codeRefused, "prexy can't tell whose that session is: host %q has listed more sessions than prexy remembers (%d). Try again later; nothing was done.", u.Name, maxKnownSessions)
+		}
+		for _, sid := range ids {
+			if _, ok := inv.sessions[sid]; ok {
+				return deny(codeRefused, "prexy: that session is not a session of host %q; nothing was done.", up.Name)
+			}
 		}
 	}
-	return out
+	return allow(nil)
 }
 
-// remember records session IDs seen on an upstream. IDs are never reused, so
-// earlier ones are kept as well.
-func (a *Authorizer) remember(upstream string, ids []string) {
+// listSessions asks an upstream for its sessions. A list longer than
+// maxListedIDs is an error, whatever the Inspector made of it.
+func (a *Authorizer) listSessions(ctx context.Context, upstream string) ([]string, error) {
+	ids, err := a.inspect.Sessions(ctx, upstream)
+	if err == nil && len(ids) > maxListedIDs {
+		err = fmt.Errorf("%w: more than %d sessions", errTooLong, maxListedIDs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+const (
+	// maxKnownSessions bounds the session IDs remembered for one upstream:
+	// those it lists now and those it listed before. The upstream issues
+	// the IDs, so without a bound it decides how much prexy keeps. It is
+	// four times the most one listing may hold (maxListedIDs), so the
+	// current sessions always fit, with room for as many that came and went.
+	maxKnownSessions = 4 * maxListedIDs
+	// sessionRetention is how long a session ID is remembered after the
+	// upstream first lists its sessions without it. IDs are never reused,
+	// but a session can be missing for a while and come back under its ID,
+	// such as while a restarted server restores its sessions.
+	sessionRetention = time.Hour
+)
+
+// inventory is what prexy knows of one upstream's sessions.
+type inventory struct {
+	// sessions holds the IDs the upstream has listed, and for each when it
+	// was first missing from a listing since; the zero time while listed.
+	sessions map[string]time.Time
+	// incompleteUntil is set when IDs were forgotten for lack of room, to
+	// the time the last of them would have been forgotten anyway. Until
+	// then the inventory can't show that a session is not the upstream's.
+	incompleteUntil time.Time
+}
+
+// record takes in the sessions an upstream lists now. IDs it listed before
+// are kept for sessionRetention. Past maxKnownSessions the IDs it no longer
+// lists are forgotten, and the inventory counts as incomplete until they
+// would have been forgotten anyway: forgetting an ID must not let another
+// upstream claim it.
+func (a *Authorizer) record(upstream string, ids []string) {
+	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	set := a.known[upstream]
-	if set == nil {
-		set = map[string]bool{}
-		a.known[upstream] = set
+	inv := a.known[upstream]
+	if inv == nil {
+		inv = &inventory{sessions: map[string]time.Time{}}
+		a.known[upstream] = inv
+	}
+	for id, missing := range inv.sessions {
+		switch {
+		case missing.IsZero():
+			inv.sessions[id] = now // unless listed again below
+		case now.Sub(missing) > sessionRetention:
+			delete(inv.sessions, id)
+		}
 	}
 	for _, id := range ids {
-		set[id] = true
+		inv.sessions[id] = time.Time{}
 	}
+	if len(inv.sessions) <= maxKnownSessions {
+		return
+	}
+	for id, missing := range inv.sessions {
+		if len(inv.sessions) <= maxKnownSessions {
+			break
+		}
+		if !missing.IsZero() {
+			delete(inv.sessions, id)
+		}
+	}
+	inv.incompleteUntil = now.Add(sessionRetention)
 }
 
 func contains(list []string, s string) bool {

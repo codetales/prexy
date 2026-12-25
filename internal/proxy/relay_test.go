@@ -25,9 +25,9 @@ func TestRewriteHello(t *testing.T) {
 	for _, tt := range tests {
 		out, err := rewriteHello([]byte(tt.in))
 		if tt.err {
-			var he *errHandshake
-			if !errors.As(err, &he) {
-				t.Errorf("%s: err = %v, want errHandshake", tt.in, err)
+			var ce *closeError
+			if !errors.As(err, &ce) {
+				t.Errorf("%s: err = %v, want closeError", tt.in, err)
 			}
 			continue
 		}
@@ -86,15 +86,6 @@ func TestClassifyEvent(t *testing.T) {
 	for _, tt := range tests {
 		if got, name := classifyEvent(json.RawMessage(tt.ev)); got != tt.want {
 			t.Errorf("%s: got %v (%s), want %v", tt.ev, got, name, tt.want)
-		}
-	}
-}
-
-func TestClientSeq(t *testing.T) {
-	r := &relay{dropped: []int64{3, 4, 9}}
-	for up, want := range map[int64]int64{0: 0, 1: 1, 2: 2, 5: 3, 8: 6, 10: 7} {
-		if got := r.clientSeq(up); got != want {
-			t.Errorf("clientSeq(%d) = %d, want %d", up, got, want)
 		}
 	}
 }

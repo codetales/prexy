@@ -258,7 +258,7 @@ func TestDecodeSessionSnapshot(t *testing.T) {
 		{"too many", `{"sessions":[` + strings.Join(many, ",") + `]}`, nil, true},
 	}
 	for _, tt := range tests {
-		got, err := decodeSessionSnapshot(json.RawMessage(tt.in))
+		got, err := decodeSessionList(json.RawMessage(tt.in))
 		if tt.bad {
 			if err == nil {
 				t.Errorf("%s: accepted as %d sessions", tt.name, len(got))
