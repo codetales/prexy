@@ -1,0 +1,60 @@
+# Release configuration. `mise run release-snapshot` builds everything locally
+# without publishing; .github/workflows/release.yml publishes on a v* tag.
+version: 2
+
+project_name: prexy
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  - id: prexy
+    main: ./cmd/prexy
+    binary: prexy
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    # Reproducible builds: file times come from the commit, not the clock.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: prexy
+    formats: [tar.gz]
+    # prexy_1.2.3_darwin_arm64.tar.gz. packaging/homebrew/render.sh and the
+    # formula depend on this name.
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  # The release workflow attests the files listed here and renders the
+  # Homebrew formula from it.
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot-{{ .ShortCommit }}"
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge "
+
+release:
+  github:
+    owner: codetales
+    name: prexy
+  # A tag such as v1.2.3-rc.1 becomes a prerelease.
+  prerelease: auto
