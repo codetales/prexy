@@ -11,6 +11,7 @@ const (
 	eventPerform                   // client_perform_requested: authorize
 	eventCallReq                   // client_call_requested: refuse
 	eventTunnel                    // a tunnel's connection_requested: allowed only for agent forwards
+	eventOwner                     // block_owner_changed: pass on, and follow agent forwards
 )
 
 // Server events of API revision 31 that pass through unchanged. Anything not
@@ -33,11 +34,11 @@ var forwardServerEvents = map[string]bool{
 }
 
 // Session events (inside session_event) of API revision 31 that pass through.
+// block_owner_changed does too, as eventOwner.
 var forwardSessionEvents = map[string]bool{
 	"active_window_changed":     true,
 	"block_closed":              true,
 	"block_created":             true,
-	"block_owner_changed":       true,
 	"client_connected":          true,
 	"client_connection_changed": true,
 	"client_disconnected":       true,
@@ -73,13 +74,14 @@ var forwardBlockEvents = map[string]bool{
 }
 
 // classifyEvent decides what to do with an event message's payload. name is
-// a readable description for logs.
+// a readable description for logs. An event whose type, at any level, can't
+// be read strictly is dropped.
 func classifyEvent(payload json.RawMessage) (class eventClass, name string) {
 	var ev struct {
 		Type    string          `json:"type"`
 		Payload json.RawMessage `json:"payload"`
 	}
-	if json.Unmarshal(payload, &ev) != nil || ev.Type == "" {
+	if decode(payload, &ev) != nil || ev.Type == "" {
 		return eventDrop, "malformed event"
 	}
 	switch ev.Type {
@@ -94,7 +96,7 @@ func classifyEvent(payload json.RawMessage) (class eventClass, name string) {
 				Payload json.RawMessage `json:"payload"`
 			} `json:"event"`
 		}
-		if json.Unmarshal(ev.Payload, &se) != nil {
+		if decode(ev.Payload, &se) != nil {
 			return eventDrop, "malformed session_event"
 		}
 		name = "session_event/" + se.Event.Type
@@ -103,7 +105,7 @@ func classifyEvent(payload json.RawMessage) (class eventClass, name string) {
 				Creator string `json:"creator_name"`
 				Name    string `json:"name"`
 			}
-			if json.Unmarshal(se.Event.Payload, &be) != nil {
+			if decode(se.Event.Payload, &be) != nil {
 				return eventDrop, "malformed block_event"
 			}
 			name += "/" + be.Creator + "/" + be.Name
@@ -114,6 +116,9 @@ func classifyEvent(payload json.RawMessage) (class eventClass, name string) {
 				return eventForward, name
 			}
 			return eventDrop, name
+		}
+		if se.Event.Type == "block_owner_changed" {
+			return eventOwner, name
 		}
 		if forwardSessionEvents[se.Event.Type] {
 			return eventForward, name

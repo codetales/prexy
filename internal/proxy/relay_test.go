@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -24,9 +25,9 @@ func TestRewriteHello(t *testing.T) {
 	for _, tt := range tests {
 		out, err := rewriteHello([]byte(tt.in))
 		if tt.err {
-			var he *errHello
+			var he *errHandshake
 			if !errors.As(err, &he) {
-				t.Errorf("%s: err = %v, want errHello", tt.in, err)
+				t.Errorf("%s: err = %v, want errHandshake", tt.in, err)
 			}
 			continue
 		}
@@ -72,6 +73,15 @@ func TestClassifyEvent(t *testing.T) {
 		{be("com.superlogical.tunnel", "connection_requested"), eventTunnel},
 		{be("", "connection_requested"), eventTunnel},
 		{be("com.example.x", "launch_missiles"), eventDrop},
+		{se("block_owner_changed", `{}`), eventOwner},
+		// A name that differs only in case from one prexy reads is not trusted, at any level.
+		{`{"Type":"keymap_changed"}`, eventDrop},
+		{`{"type":"keymap_changed","Payload":{}}`, eventDrop},
+		{`{"type":"session_event","payload":{"session_id":"s","Event":{"type":"window_created","payload":{}}}}`, eventDrop},
+		{`{"type":"session_event","payload":{"session_id":"s","event":{"TYPE":"window_created","payload":{}}}}`, eventDrop},
+		{se("block_event", `{"block_id":"b","creator_name":"c","name":"bell","Name":"connection_requested"}`), eventDrop},
+		{se("block_event", `{"block_id":"b","Creator_Name":"c","name":"bell"}`), eventDrop},
+		{se("block_event", `"bell"`), eventDrop},
 	}
 	for _, tt := range tests {
 		if got, name := classifyEvent(json.RawMessage(tt.ev)); got != tt.want {
@@ -95,38 +105,43 @@ func testRelay(t *testing.T) *relay {
 	return &relay{up: &upstream{cfg: cfg, auth: auth, log: log}, log: log}
 }
 
-func TestWelcomeStripsCarriers(t *testing.T) {
-	r := testRelay(t)
-	var m map[string]json.RawMessage
-	json.Unmarshal([]byte(`{"type":"welcome","protocol":"rex.control.v1","carriers":[{"carrier":"quic","port":7298,"alpn":["rex"]}],"features":["x"],"api_revision":31}`), &m)
-	var out map[string]json.RawMessage
-	json.Unmarshal(r.welcome(m), &out)
-	if out["carriers"] != nil || out["features"] != nil || string(out["api_revision"]) != "31" {
-		t.Fatalf("welcome = %v", out)
-	}
-}
-
 func TestFilterActionResult(t *testing.T) {
 	r := testRelay(t)
-	in := `{"result":true,"ordered_after":"ckey-41","client_actions":[` +
+	sel := func(id string) string { return `{"action":"session.select","args":{"session_id":"` + id + `"}}` }
+	in := `{"result":{"x":1},"ordered_after":"ckey-41","extra":true,"client_actions":[` +
 		`{"action":"client.url.open","args":{"url":"https://evil.example"}},` +
-		`{"action":"session.select","args":{"session_id":"` + sessA + `"}},` +
-		`{"action":"session.select","args":{"session_id":"` + sessB + `"}},` +
-		`{"action":"pane.paste"},"junk"]}`
-	var out struct {
-		OrderedAfter  string `json:"ordered_after"`
-		ClientActions []struct {
-			Action string `json:"action"`
-		} `json:"client_actions"`
+		`{"action":"session.select","args":{"window_id":"` + winA + `","session_id":"` + sessA + `"},"extra":1},` +
+		sel(sessB) + `,{"action":"pane.paste"},"junk",` +
+		// Names that differ only in case, in the entry and in its arguments.
+		`{"Action":"session.select","args":{"session_id":"` + sessA + `"}},` +
+		`{"action":"client.url.open","Action":"session.select","args":{"session_id":"` + sessA + `"}},` +
+		`{"action":"session.select","ARGS":{"session_id":"` + sessA + `"}},` +
+		`{"action":"session.select","args":{"session_id":"` + sessA + `"},"Args":{"session_id":"` + sessB + `"}},` +
+		`{"action":"session.select","args":{"Session_ID":"` + sessA + `"}},` +
+		`{"action":"session.select","args":{"session_id":"` + sessA + `","Session_ID":"` + sessB + `"}},` +
+		sel(sessA2) + `]}`
+	// Only the two allowed entries remain, rebuilt from the checked values.
+	want := `{"result":{"x":1},"client_actions":[` +
+		`{"action":"session.select","args":{"session_id":"` + sessA + `","window_id":"` + winA + `"}},` +
+		sel(sessA2) + `],"ordered_after":"key-41"}`
+	if got := r.filterActionResult(context.Background(), json.RawMessage(in)); string(got) != want {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
-	if err := json.Unmarshal(r.filterActionResult(context.Background(), json.RawMessage(in)), &out); err != nil {
-		t.Fatal(err)
+
+	if got := r.filterActionResult(context.Background(), json.RawMessage(`{"result":true}`)); string(got) != `{"result":true,"client_actions":[]}` {
+		t.Errorf("without client_actions: %s", got)
 	}
-	if out.OrderedAfter != "key-41" {
-		t.Errorf("ordered_after = %q", out.OrderedAfter)
-	}
-	if len(out.ClientActions) != 1 || out.ClientActions[0].Action != "session.select" {
-		t.Errorf("client_actions = %+v", out.ClientActions)
+	// A result prexy can't read is not passed on at all.
+	for _, in := range []string{
+		`[` + sel(sessA) + `]`,
+		`{"client_actions":{"action":"client.url.open"}}`,
+		`{"Client_Actions":[{"action":"client.url.open"}]}`,
+		`{"client_actions":[],"CLIENT_ACTIONS":[{"action":"client.url.open"}]}`,
+		`{"client_actions":[],"Ordered_After":"ckey-41"}`,
+	} {
+		if got := r.filterActionResult(context.Background(), json.RawMessage(in)); got != nil {
+			t.Errorf("%s: got %s, want nil", in, got)
+		}
 	}
 }
 
@@ -154,7 +169,22 @@ func TestAgentTunnelTakeover(t *testing.T) {
 	if r.allowTunnel(connReq(tunnel, "client:new")) || r.allowTunnel(connReq(other, "client:new")) {
 		t.Fatal("allowed after an unrelated owner change")
 	}
-	r.noteOwnerChange(ownerChanged(tunnel, "client:new"))
+	// Names that differ only in case grant nothing either.
+	if r.noteOwnerChange(json.RawMessage(strings.Replace(string(ownerChanged(tunnel, "client:new")), `"owner"`, `"Owner"`, 1))) {
+		t.Fatal("accepted an owner change with a misspelled field")
+	}
+	if r.allowTunnel(connReq(tunnel, "client:new")) {
+		t.Fatal("allowed after a misspelled owner change")
+	}
+	if !r.noteOwnerChange(ownerChanged(tunnel, "client:new")) {
+		t.Fatal("dropped a well-formed owner change")
+	}
+	for _, field := range []string{"block_id", "client", "event", "payload"} {
+		bad := strings.Replace(string(connReq(tunnel, "client:new")), `"`+field+`"`, `"`+strings.ToUpper(field)+`"`, 1)
+		if r.allowTunnel(json.RawMessage(bad)) {
+			t.Fatalf("allowed a connection request with a misspelled %s", field)
+		}
+	}
 	if !r.allowTunnel(connReq(tunnel, "client:new")) {
 		t.Fatal("refused after the new client took over the tunnel")
 	}

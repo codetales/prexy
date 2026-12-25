@@ -68,6 +68,12 @@ func TestDecide(t *testing.T) {
 		{"no permission", nil, sel(`{"session_id":"` + sessA + `"}`), codeRefused},
 		{"other action", []string{"session.select"}, ActionRequest{Action: "client.url.open", Args: json.RawMessage(`{"url":"https://x"}`)}, codeRefused},
 		{"unknown action", []string{"session.select"}, ActionRequest{Action: "nope"}, codeRefused},
+		{"repeated key", []string{"session.select"}, sel(`{"session_id":"` + sessB + `","session_id":"` + sessA + `"}`), codeBadRequest},
+		{"repeated key, escaped", []string{"session.select"}, sel(`{"session_id":"` + sessA + `","session\u005fid":"` + sessA + `"}`), codeBadRequest},
+		{"key in another case", []string{"session.select"}, sel(`{"Session_ID":"` + sessA + `"}`), codeBadRequest},
+		{"key in both cases", []string{"session.select"}, sel(`{"session_id":"` + sessA + `","SESSION_ID":"` + sessB + `"}`), codeBadRequest},
+		{"window in another case", []string{"session.select"}, sel(`{"session_id":"` + sessA + `","Window_Id":"` + winA2 + `"}`), codeBadRequest},
+		{"trailing data", []string{"session.select"}, sel(`{"session_id":"` + sessA + `"} {}`), codeBadRequest},
 		{"extra key", []string{"session.select"}, sel(`{"session_id":"` + sessA + `","x":1}`), codeBadRequest},
 		{"missing session", []string{"session.select"}, sel(`{}`), codeBadRequest},
 		{"null args", []string{"session.select"}, sel(`null`), codeBadRequest},
@@ -90,8 +96,8 @@ func TestDecide(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			auth, up, _ := newTestAuth(t, tt.perms...)
 			v := auth.Decide(context.Background(), up, tt.req)
-			if v.Code != tt.code {
-				t.Fatalf("code = %q (%s), want %q", v.Code, v.Message, tt.code)
+			if v.Code != tt.code || v.Allowed() != (tt.code == "") {
+				t.Fatalf("code = %q (%s), allowed = %v, want %q", v.Code, v.Message, v.Allowed(), tt.code)
 			}
 			if v.Code != "" && !strings.HasSuffix(v.Message, "nothing was done.") {
 				t.Errorf("message %q should end with 'nothing was done.'", v.Message)
@@ -122,5 +128,50 @@ func TestDecideRequesterUnreachable(t *testing.T) {
 	v := auth.Decide(context.Background(), up, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`)})
 	if v.Code != codeInternal {
 		t.Fatalf("got %+v, want internal", v)
+	}
+}
+
+// Only an explicit approval allows: a Verdict nobody decided on denies.
+func TestVerdictZeroValueDenies(t *testing.T) {
+	if (Verdict{}).Allowed() {
+		t.Fatal("the zero Verdict allows")
+	}
+	if (Verdict{Args: json.RawMessage(`{}`)}).Allowed() {
+		t.Fatal("a Verdict with arguments but no approval allows")
+	}
+	if v := deny(codeRefused, "no"); v.Allowed() || v.Code != codeRefused {
+		t.Fatalf("deny: %+v", v)
+	}
+	if v := allow(map[string]string{"a": "b"}); !v.Allowed() || string(v.Args) != `{"a":"b"}` {
+		t.Fatalf("allow: %+v", v)
+	}
+
+	// A check that returns no verdict is a refusal the server can be told about.
+	actions["test.undecided"] = actionSpec{permission: "session.select", check: func(context.Context, *Authorizer, *config.Upstream, ActionRequest) Verdict {
+		return Verdict{}
+	}}
+	defer delete(actions, "test.undecided")
+	auth, up, _ := newTestAuth(t, "session.select")
+	v := auth.Decide(context.Background(), up, ActionRequest{Action: "test.undecided"})
+	if v.Allowed() || v.Code != codeInternal || !strings.HasSuffix(v.Message, "nothing was done.") {
+		t.Fatalf("undecided: %+v", v)
+	}
+}
+
+// An allowed action's arguments are rebuilt from the values that were checked.
+func TestDecideRebuildsArgs(t *testing.T) {
+	auth, up, _ := newTestAuth(t, "session.select")
+	for in, want := range map[string]string{
+		`{ "window_id" : "` + winA + `", "session_id":"` + sessA + `" }`:     `{"session_id":"` + sessA + `","window_id":"` + winA + `"}`,
+		`{"session_id":"session:0193a1b2\u002d0000-7000-8000-00000000000a"}`: `{"session_id":"` + sessA + `"}`,
+	} {
+		v := auth.Decide(context.Background(), up, ActionRequest{Action: "session.select", Args: json.RawMessage(in)})
+		if !v.Allowed() || string(v.Args) != want {
+			t.Errorf("%s: allowed = %v, args = %s, want %s", in, v.Allowed(), v.Args, want)
+		}
+	}
+	v := auth.Decide(context.Background(), up, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessB + `"}`)})
+	if v.Allowed() || v.Args != nil {
+		t.Errorf("refused action has arguments: %+v", v)
 	}
 }
