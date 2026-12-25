@@ -24,7 +24,8 @@ const usage = `Usage:
   prexy start                      start the LaunchAgent
   prexy stop                       stop it until 'prexy start' or the next login
   prexy status                     show whether it is running
-  prexy version
+  prexy version                    print the version
+  prexy help                       print this text
 
 The configuration defaults to %s.
 `
@@ -61,7 +62,10 @@ func main() {
 			return err
 		})
 	case "version":
-		fmt.Println(versionLine())
+		err = noArgs(cmd, args, func() error {
+			fmt.Println(versionLine())
+			return nil
+		})
 	case "help":
 		fmt.Printf(usage, config.DefaultPath())
 	default:
@@ -103,6 +107,8 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Run returns an error when a listener failed. main then exits with an
+	// error, which is what makes launchd start prexy again.
 	return proxy.New(cfg, log, version).Run(ctx)
 }
 
