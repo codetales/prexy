@@ -20,14 +20,34 @@ const (
 	codeInternal   = "internal"
 )
 
-// Verdict is the outcome of an authorization check. A zero Verdict allows.
+// Verdict is the outcome of an authorization check. The zero Verdict denies:
+// only allow makes one that permits an action.
 type Verdict struct {
+	allowed bool
+	// Code and Message say why the action was denied.
 	Code    string
 	Message string
+	// Args are an allowed action's arguments, rebuilt from the values that
+	// were checked. The client is sent these, never the upstream's own bytes.
+	Args json.RawMessage
 }
 
 // Allowed reports whether the verdict permits the action.
-func (v Verdict) Allowed() bool { return v.Code == "" }
+func (v Verdict) Allowed() bool { return v.allowed }
+
+// allow permits an action with the arguments args, which json.Marshal must accept.
+func allow(args any) Verdict {
+	b, err := json.Marshal(args)
+	if err != nil {
+		return deny(codeInternal, "prexy could not encode the arguments; nothing was done.")
+	}
+	return Verdict{allowed: true, Args: b}
+}
+
+// deny refuses an action with one of the refusal codes.
+func deny(code, format string, a ...any) Verdict {
+	return Verdict{Code: code, Message: fmt.Sprintf(format, a...)}
+}
 
 // ActionRequest is a client action an upstream asks the native client to perform.
 type ActionRequest struct {
@@ -78,9 +98,14 @@ func NewAuthorizer(ups []*config.Upstream, inspect Inspector) *Authorizer {
 func (a *Authorizer) Decide(ctx context.Context, up *config.Upstream, req ActionRequest) Verdict {
 	spec, ok := actions[req.Action]
 	if !ok || !up.Allows(spec.permission) {
-		return Verdict{codeRefused, fmt.Sprintf("prexy does not permit host %q to perform %s on this computer; nothing was done.", up.Name, safeName(req.Action))}
+		return deny(codeRefused, "prexy does not permit host %q to perform %s on this computer; nothing was done.", up.Name, safeName(req.Action))
 	}
-	return spec.check(ctx, a, up, req)
+	v := spec.check(ctx, a, up, req)
+	if !v.Allowed() && v.Code == "" {
+		// A check that returned no verdict has not approved anything.
+		return deny(codeInternal, "prexy could not decide on %s; nothing was done.", safeName(req.Action))
+	}
+	return v
 }
 
 func safeName(s string) string {
@@ -90,8 +115,8 @@ func safeName(s string) string {
 	return fmt.Sprintf("%q", s)
 }
 
-// strictObject decodes args as a JSON object whose keys are all in allowed.
-// null and a missing value count as an empty object.
+// strictObject decodes args as a JSON object whose keys are all in allowed,
+// each at most once. null and a missing value count as an empty object.
 func strictObject(args json.RawMessage, allowed ...string) (map[string]json.RawMessage, error) {
 	obj := map[string]json.RawMessage{}
 	t := bytes.TrimSpace(args)
@@ -100,6 +125,9 @@ func strictObject(args json.RawMessage, allowed ...string) (map[string]json.RawM
 	}
 	if t[0] != '{' {
 		return nil, fmt.Errorf("arguments must be an object")
+	}
+	if err := uniqueKeys(t); err != nil {
+		return nil, fmt.Errorf("arguments must be an object without repeated keys")
 	}
 	if err := json.Unmarshal(t, &obj); err != nil {
 		return nil, fmt.Errorf("arguments must be an object")
@@ -150,31 +178,45 @@ func checkID(s, kind string) error {
 }
 
 func checkSessionSelect(ctx context.Context, a *Authorizer, up *config.Upstream, req ActionRequest) Verdict {
-	obj, err := strictObject(req.Args, "session_id", "window_id")
-	if err == nil {
-		var sid, wid string
-		if sid, err = idArg(obj, "session_id", "session", true); err == nil {
-			if wid, err = idArg(obj, "window_id", "window", false); err == nil {
-				return a.scopeSession(ctx, up, req, sid, wid)
-			}
-		}
+	invalid := func(err error) Verdict {
+		return deny(codeBadRequest, "prexy: invalid arguments for session.select: %v; nothing was done.", err)
 	}
-	return Verdict{codeBadRequest, fmt.Sprintf("prexy: invalid arguments for session.select: %v; nothing was done.", err)}
+	obj, err := strictObject(req.Args, "session_id", "window_id")
+	if err != nil {
+		return invalid(err)
+	}
+	sid, err := idArg(obj, "session_id", "session", true)
+	if err != nil {
+		return invalid(err)
+	}
+	wid, err := idArg(obj, "window_id", "window", false)
+	if err != nil {
+		return invalid(err)
+	}
+	if v := a.scopeSession(ctx, up, req, sid, wid); !v.Allowed() {
+		return v
+	}
+	args := map[string]string{"session_id": sid}
+	if wid != "" {
+		args["window_id"] = wid
+	}
+	return allow(args)
 }
 
 // scopeSession checks that sessionID (and windowID and the envelope, if set)
-// belong to upstream up and to no other upstream prexy knows.
+// belong to upstream up and to no other upstream prexy knows. It allows
+// without arguments, which are the caller's to set.
 func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req ActionRequest, sessionID, windowID string) Verdict {
 	if req.SessionID != "" && checkID(req.SessionID, "session") != nil ||
 		req.BlockID != "" && checkID(req.BlockID, "block") != nil {
-		return Verdict{codeBadRequest, "prexy: the request names a malformed session or block; nothing was done."}
+		return deny(codeBadRequest, "prexy: the request names a malformed session or block; nothing was done.")
 	}
 	if req.BlockID != "" && req.SessionID == "" {
-		return Verdict{codeBadRequest, "prexy: the request names a block without its session; nothing was done."}
+		return deny(codeBadRequest, "prexy: the request names a block without its session; nothing was done.")
 	}
 	own, err := a.inspect.Sessions(ctx, up.Name)
 	if err != nil {
-		return Verdict{codeInternal, fmt.Sprintf("prexy could not list the sessions of host %q; nothing was done.", up.Name)}
+		return deny(codeInternal, "prexy could not list the sessions of host %q; nothing was done.", up.Name)
 	}
 	a.remember(up.Name, own)
 	others := a.otherSessions(ctx, up.Name)
@@ -184,28 +226,28 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 			continue
 		}
 		if !contains(own, sid) || others[sid] {
-			return Verdict{codeRefused, fmt.Sprintf("prexy: that session is not a session of host %q; nothing was done.", up.Name)}
+			return deny(codeRefused, "prexy: that session is not a session of host %q; nothing was done.", up.Name)
 		}
 	}
 	if windowID != "" {
 		wins, err := a.inspect.Windows(ctx, up.Name, sessionID)
 		if err != nil {
-			return Verdict{codeInternal, "prexy could not read the session's windows; nothing was done."}
+			return deny(codeInternal, "prexy could not read the session's windows; nothing was done.")
 		}
 		if !contains(wins, windowID) {
-			return Verdict{codeNotFound, "prexy: that window does not exist in the session; nothing was done."}
+			return deny(codeNotFound, "prexy: that window does not exist in the session; nothing was done.")
 		}
 	}
 	if req.BlockID != "" {
 		blocks, err := a.inspect.Blocks(ctx, up.Name, req.SessionID)
 		if err != nil {
-			return Verdict{codeInternal, "prexy could not read the session's blocks; nothing was done."}
+			return deny(codeInternal, "prexy could not read the session's blocks; nothing was done.")
 		}
 		if !contains(blocks, req.BlockID) {
-			return Verdict{codeRefused, fmt.Sprintf("prexy: that block is not in a session of host %q; nothing was done.", up.Name)}
+			return deny(codeRefused, "prexy: that block is not in a session of host %q; nothing was done.", up.Name)
 		}
 	}
-	return Verdict{}
+	return allow(nil)
 }
 
 // otherSessions returns the session IDs every other upstream reports now, or
