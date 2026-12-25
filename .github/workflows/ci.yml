@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow runs these jobs before it publishes.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Format, vet, workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt -w on:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: actionlint
+        # Keep the version in step with mise.toml.
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # The integration tests start real Rex servers and are skipped without
+      # the rex binary. Take it from Rex's public apt repository: the package
+      # is pinned by checksum and only unpacked, not installed. To update,
+      # copy Version and SHA256 of the amd64 package from
+      # https://pkgs.superlogical.com/rex/apt/dists/stable/main/binary-amd64/Packages
+      - name: Fetch the rex binary for the integration tests
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          REX_VERSION: 1.0.1
+          REX_SHA256: 184bdd3c16baac8f9aa5b9624b129962ad3e9e6b717b13a6388be1ee07a13810
+        run: |
+          deb="$RUNNER_TEMP/rex.deb"
+          curl --fail --silent --show-error --location --retry 3 --output "$deb" \
+            "https://pkgs.superlogical.com/rex/apt/pool/main/r/rex/rex_${REX_VERSION}_amd64.deb"
+          echo "$REX_SHA256  $deb" | sha256sum --check
+          dpkg-deb --extract "$deb" "$RUNNER_TEMP/rex"
+          # Fail here rather than let the tests skip.
+          "$RUNNER_TEMP/rex/usr/bin/rex" version
+          echo "PREXY_TEST_REX=$RUNNER_TEMP/rex/usr/bin/rex" >> "$GITHUB_ENV"
+      - name: go test
+        run: go test -race ./...
+
+  vuln:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          # Empty, so that the version comes from go.mod.
+          go-version-input: ""
+          go-version-file: go.mod
+          go-package: ./...
+
+  build:
+    name: Release build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: goreleaser check
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6 # keep in step with mise.toml and release.yml
+          args: check
+      - name: Build all release archives
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          args: release --snapshot --clean --skip=publish
+      - name: Render the Homebrew formula
+        run: |
+          version=$(sed -n 's/.*  prexy_\(.*\)_linux_amd64\.tar\.gz$/\1/p' dist/checksums.txt)
+          packaging/homebrew/render.sh "$version" dist/checksums.txt > dist/prexy.rb
+          ruby -c dist/prexy.rb
+      - name: Run the built binary
+        run: dist/prexy_linux_amd64_v1/prexy version
