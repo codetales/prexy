@@ -1,5 +1,8 @@
 [tools]
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.11.0"
+actionlint = "1.7.12"
 go = "1.27.5"
+goreleaser = "2.20.6"
 
 [tasks.build]
 description = "Build prexy for this machine"
@@ -12,3 +15,26 @@ run = "GOOS=darwin GOARCH=arm64 go build -o bin/prexy-darwin-arm64 ./cmd/prexy"
 [tasks.test]
 description = "Run unit and integration tests (integration needs the rex binary)"
 run = "go test -race ./..."
+
+[tasks.lint]
+description = "Check formatting, run go vet, and lint the GitHub workflows"
+run = [
+  'test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w on the files above"; exit 1; }',
+  "go vet ./...",
+  "actionlint",
+]
+
+[tasks.vuln]
+description = "Check the code and its dependencies for known vulnerabilities"
+run = "govulncheck ./..."
+
+[tasks.release-check]
+description = "Validate .goreleaser.yaml"
+run = "goreleaser check"
+
+[tasks.release-snapshot]
+description = "Build the release archives and the Homebrew formula into dist/ without publishing"
+run = [
+  "goreleaser release --snapshot --clean --skip=publish",
+  """v=$(sed -n 's/.*  prexy_\\(.*\\)_linux_amd64\\.tar\\.gz$/\\1/p' dist/checksums.txt) && packaging/homebrew/render.sh "$v" dist/checksums.txt > dist/prexy.rb && echo "wrote dist/prexy.rb for $v"""",
+]
