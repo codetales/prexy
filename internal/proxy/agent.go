@@ -200,11 +200,10 @@ func (connClosedError) Error() string { return "connection closed" }
 
 var errConnClosed error = connClosedError{}
 
-// decodeUpstream decodes JSON sent by the upstream. Every decode in this file
-// goes through it, so stricter parsing (duplicate keys, exact field names)
-// has one place to go.
+// decodeUpstream decodes JSON sent by the upstream, strictly: see
+// decodeMessage. Every decode in this file goes through it.
 func decodeUpstream(data []byte, v any) error {
-	return json.Unmarshal(data, v)
+	return decodeMessage(data, v)
 }
 
 // decodeSessionSnapshot returns the session IDs of a session.attach_all
