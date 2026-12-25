@@ -47,7 +47,7 @@ func (r *relay) response(ctx context.Context, m *serverMessage) []byte {
 			r.warn("dropped answer to an SSH agent forward: prexy could not record the tunnel", "block", p.BlockID, "client", truncate(r.me(), 64))
 			return r.failResponse(upID)
 		}
-		r.log.Info("SSH agent forward created", "upstream", r.up.cfg.Name, "block", p.BlockID, "client", r.me())
+		r.note("SSH agent forward created", "block", p.BlockID, "client", r.me())
 	}
 	if kind == requestAction && m.Payload != nil {
 		if m.Payload = r.filterActionResult(ctx, m.Payload); m.Payload == nil {

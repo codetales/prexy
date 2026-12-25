@@ -49,6 +49,11 @@ func (e *closeError) Error() string { return e.reason }
 // warn logs something the upstream made prexy drop or refuse, and note
 // something prexy allowed it. Both are limited per upstream, each on its own,
 // so that a flood of one kind can't fill the log or hide the other.
+//
+// Every line a relay logs about a message goes through one of them: the
+// upstream decides how many messages there are, and how often the client
+// has to connect again. The exceptions are debug lines, which are off unless
+// asked for, and the error of encode, which only a bug in prexy causes.
 func (r *relay) warn(msg string, args ...any) {
 	r.up.dropLog.log(r.log.Warn, msg, append([]any{"upstream", r.up.cfg.Name}, args...)...)
 }
@@ -133,7 +138,7 @@ func (r *relay) clientToServer(ctx context.Context) error {
 		if first {
 			first = false
 			if data, err = rewriteHello(data); err != nil {
-				r.log.Warn("refused client hello", "upstream", r.up.cfg.Name, "reason", err)
+				r.warn("refused client hello", "reason", err)
 				return err
 			}
 		} else {
@@ -185,7 +190,7 @@ func (r *relay) serverToClient(ctx context.Context) error {
 			out, err = r.fromServer(ctx, data)
 		} else {
 			if out, err = r.welcome(data); err != nil {
-				r.log.Warn("refused upstream welcome", "upstream", r.up.cfg.Name, "reason", err)
+				r.warn("refused upstream welcome", "reason", err)
 			}
 			welcomed = true
 		}
@@ -210,7 +215,7 @@ func (r *relay) fromServer(ctx context.Context, data []byte) ([]byte, error) {
 	switch m.Type {
 	case "welcome":
 		err := &closeError{websocket.StatusProtocolError, "the host sent a second welcome"}
-		r.log.Warn("refused upstream welcome", "upstream", r.up.cfg.Name, "reason", err)
+		r.warn("refused upstream welcome", "reason", err)
 		return nil, err
 	case "response":
 		return r.response(ctx, &m), nil

@@ -54,7 +54,8 @@ func (r *relay) noteOwnerChange(payload json.RawMessage) bool {
 		return true
 	}
 	if !r.up.agentBlocks.has(me, p.BlockID) && r.up.agentBlocks.adopt(me, p.BlockID) {
-		r.log.Info("SSH agent forward taken over", "upstream", r.up.cfg.Name, "block", p.BlockID, "client", me)
+		// The upstream decides how often a tunnel changes hands.
+		r.note("SSH agent forward taken over", "block", truncate(p.BlockID, maxTunnelIDLen), "client", me)
 	}
 	return true
 }

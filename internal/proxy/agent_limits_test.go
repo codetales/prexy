@@ -511,3 +511,26 @@ func TestAgentWatchSnapshotTimesOut(t *testing.T) {
 	}
 	eventually(t, "the watch's reader to stop", func() bool { return clientReaders() == 0 })
 }
+
+// A host whose sessions come and go, or whose forwarders keep exiting,
+// decides how often a forwarder starts. The lines about that are limited.
+func TestAgentForwarderLogLimited(t *testing.T) {
+	s, _, logs, ctx := testSupervisor(t, nil, make(chan struct{}, maxAgentForwarders))
+	s.spawns = newSpawnLimiter(agentSpawnBurst, time.Microsecond)
+	started := make(chan struct{}, 1)
+	s.start = func(ctx context.Context, _ string) (string, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	const sessions = 10 * logBurst
+	for i := range sessions {
+		s.ensure(ctx, testSession(i))
+		<-started
+		s.stop(testSession(i))
+		eventually(t, "the forwarder to stop", func() bool { return len(s.slots) == 0 })
+	}
+	if n := logs.count("SSH agent forwarding: starting"); n == 0 || n > logBurst {
+		t.Errorf("%d log lines for %d forwarders started, want between 1 and %d", n, sessions, logBurst)
+	}
+}

@@ -143,7 +143,7 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 	if method == "session.new_block" {
 		if p, ok := agentTunnelRequest(m["payload"]); ok {
 			if !r.up.cfg.Allows("ssh-agent") {
-				r.log.Warn("refused SSH agent forward", "upstream", r.up.cfg.Name)
+				r.warn("refused SSH agent forward")
 				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name)), nil
 			}
 			// The owner's local agent path is for display only; keep it private.
@@ -158,7 +158,7 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 			delete(p, "servers")
 			delete(p, "server")
 			m["payload"], _ = json.Marshal(p)
-			r.log.Info("stripped cross-server fields from client.action", "upstream", r.up.cfg.Name)
+			r.note("stripped cross-server fields from client.action")
 		}
 	}
 	if out, err = json.Marshal(m); err != nil {
@@ -168,10 +168,10 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 	case nil:
 		return out, nil, nil
 	case errTooManyRequests:
-		r.log.Warn("refused a client request: too many wait for the upstream's response", "upstream", r.up.cfg.Name, "limit", maxPendingRequests, "method", truncate(method, 64))
+		r.warn("refused a client request: too many wait for the upstream's response", "limit", maxPendingRequests, "method", truncate(method, 64))
 		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("prexy: %d requests are waiting for an answer from host %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
 	default:
-		r.log.Warn("closed the connection: the client reused the id of a request that waits for its response", "upstream", r.up.cfg.Name)
+		r.warn("closed the connection: the client reused the id of a request that waits for its response")
 		return nil, nil, &closeError{websocket.StatusProtocolError, "protocol error"}
 	}
 }

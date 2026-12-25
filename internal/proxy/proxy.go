@@ -37,6 +37,11 @@ type upstream struct {
 	// its control connections: for what prexy dropped or refused, and for
 	// what it allowed.
 	dropLog, allowLog logLimiter
+	// edgeLog limits the log lines about HTTP requests, before there is a
+	// control connection: requests prexy refused and requests the upstream
+	// failed. Local programs decide how many requests there are, and the
+	// upstream how many of them fail.
+	edgeLog logLimiter
 }
 
 // Proxy serves every configured upstream.
@@ -140,7 +145,7 @@ func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *s
 		FlushInterval:  -1, // data streams are relayed as raw bytes, without buffering
 		ModifyResponse: filterResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			log.Warn("upstream request failed", "upstream", cfg.Name, "path", r.URL.Path, "err", err)
+			u.edgeLog.log(log.Warn, "upstream request failed", "upstream", cfg.Name, "path", r.URL.Path, "err", err)
 			http.Error(w, `{"error":"prexy: bad gateway"}`, http.StatusBadGateway)
 		},
 	}
@@ -403,7 +408,7 @@ func (u *upstream) serveControl(w http.ResponseWriter, r *http.Request) {
 	server, err := u.srv.DialControl(ctx, true)
 	cancel()
 	if err != nil {
-		u.log.Warn("could not reach upstream", "upstream", u.cfg.Name, "err", err)
+		u.edgeLog.log(u.log.Warn, "could not reach upstream", "upstream", u.cfg.Name, "err", err)
 		http.Error(w, `{"error":"prexy: upstream unreachable"}`, http.StatusBadGateway)
 		return
 	}
