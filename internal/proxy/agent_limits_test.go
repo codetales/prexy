@@ -52,13 +52,13 @@ func (f *fakeForwarders) start(ctx context.Context, _ string) (string, error) {
 
 // testSupervisor is a supervisor with the real limits whose forwarders are
 // fakes. It stops them when the test ends.
-func testSupervisor(t *testing.T, srv *rex.Server, global chan struct{}) (*agentSupervisor, *fakeForwarders, *syncBuffer, context.Context) {
+func testSupervisor(t *testing.T, srv *rex.Server) (*agentSupervisor, *fakeForwarders, *syncBuffer, context.Context) {
 	t.Helper()
 	logs := &syncBuffer{}
 	f := &fakeForwarders{}
 	s := &agentSupervisor{
 		up: &upstream{srv: srv}, log: slog.New(slog.NewTextHandler(logs, nil)), start: f.start,
-		slots: make(chan struct{}, maxAgentForwardersPerHost), global: global,
+		slots:  make(chan struct{}, maxAgentForwardersPerHost),
 		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: 5 * time.Millisecond, setup: 5 * time.Second,
 		procs: map[string]context.CancelFunc{}, waiting: map[string]bool{},
 	}
@@ -85,7 +85,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 const limitWarning = "forwarder limit reached"
 
 func TestAgentForwardersCappedPerHost(t *testing.T) {
-	s, f, logs, ctx := testSupervisor(t, nil, make(chan struct{}, maxAgentForwarders))
+	s, f, logs, ctx := testSupervisor(t, nil)
 	s.reconcile(ctx, testSessions(0, 100))
 	eventually(t, "the forwarders to start", func() bool { return f.running.Load() == maxAgentForwardersPerHost })
 	for i := 100; i < 200; i++ {
@@ -125,7 +125,7 @@ func TestAgentForwardersCappedPerHost(t *testing.T) {
 func TestAgentWatchStartsWaitingSessions(t *testing.T) {
 	const n = maxAgentForwardersPerHost
 	srv := fakeWatchUpstream(t, snapshotOf(testSessions(0, n+2)), []string{destroyed(testSession(0)), destroyed(testSession(n))}, false)
-	s, f, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+	s, f, _, ctx := testSupervisor(t, srv)
 	s.spawns = newSpawnLimiter(agentSpawnBurst, time.Millisecond)
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -147,39 +147,40 @@ func TestAgentWatchStartsWaitingSessions(t *testing.T) {
 	}
 }
 
-func TestAgentForwardersCappedAcrossHosts(t *testing.T) {
-	global := make(chan struct{}, maxAgentForwarders)
-	var total atomic.Int32
+// Each host has its own forwarders: hosts at their cap take nothing from
+// another host, however many of them there are.
+func TestAgentHostsDoNotCompeteForForwarders(t *testing.T) {
 	var fakes []*fakeForwarders
 	for range 4 {
-		s, f, _, ctx := testSupervisor(t, nil, global)
+		s, f, _, ctx := testSupervisor(t, nil)
 		s.reconcile(ctx, testSessions(0, 100))
 		fakes = append(fakes, f)
 	}
+	honest, f, logs, ctx := testSupervisor(t, nil)
+	honest.reconcile(ctx, testSessions(0, 3))
 	eventually(t, "the forwarders to start", func() bool {
-		total.Store(0)
 		for _, f := range fakes {
-			total.Add(f.running.Load())
+			if f.running.Load() != maxAgentForwardersPerHost {
+				return false
+			}
 		}
-		return total.Load() == maxAgentForwarders
+		return f.running.Load() == 3
 	})
 	time.Sleep(20 * time.Millisecond)
-	var started int32
 	for i, f := range fakes {
-		if p := f.peak.Load(); p > maxAgentForwardersPerHost {
-			t.Errorf("host %d ran %d forwarders at once, limit %d", i, p, maxAgentForwardersPerHost)
+		if p, n := f.peak.Load(), f.started.Load(); p > maxAgentForwardersPerHost || n != maxAgentForwardersPerHost {
+			t.Errorf("host %d started %d forwarders and ran %d at once, limit %d", i, n, p, maxAgentForwardersPerHost)
 		}
-		started += f.started.Load()
 	}
-	if started != maxAgentForwarders {
-		t.Fatalf("started %d forwarders over four hosts, want %d", started, maxAgentForwarders)
+	if n := logs.count(limitWarning); n != 0 {
+		t.Errorf("the host with three sessions was told %d times that it is at a limit", n)
 	}
 }
 
 // Sessions that come and go faster than processes may start cost no
 // processes, and no more goroutines than there are slots.
 func TestAgentSessionChurnStartsFewProcesses(t *testing.T) {
-	s, f, logs, ctx := testSupervisor(t, nil, make(chan struct{}, maxAgentForwarders))
+	s, f, logs, ctx := testSupervisor(t, nil)
 	start := time.Now()
 	for i := range 20000 {
 		// Each session lasts long enough for its forwarder to get going.
@@ -371,7 +372,7 @@ func TestAgentWatchFollowsSessions(t *testing.T) {
 		created(testSession(3)), created(testSession(3)), destroyed(testSession(1)), destroyed(testSession(9)),
 	}
 	srv := fakeWatchUpstream(t, snapshotOf(testSessions(1, 3)), events, true)
-	s, f, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+	s, f, _, ctx := testSupervisor(t, srv)
 	s.reconcile(ctx, testSessions(0, 2))
 	if err := s.watch(ctx); err != errConnClosed {
 		t.Fatalf("watch: %v, want the connection's end", err)
@@ -404,7 +405,7 @@ func TestAgentWatchMalformed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := fakeWatchUpstream(t, tt.snapshot, tt.events, false)
-			s, f, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+			s, f, _, ctx := testSupervisor(t, srv)
 			s.reconcile(ctx, testSessions(0, 3))
 			err := s.watch(ctx)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -421,7 +422,7 @@ func TestAgentWatchMalformed(t *testing.T) {
 // An empty snapshot, unlike a malformed one, does stop every forwarder.
 func TestAgentWatchEmptySnapshot(t *testing.T) {
 	srv := fakeWatchUpstream(t, `{"sessions":[]}`, nil, true)
-	s, f, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+	s, f, _, ctx := testSupervisor(t, srv)
 	s.reconcile(ctx, testSessions(0, 3))
 	eventually(t, "the forwarders to start", func() bool { return f.running.Load() == 3 })
 	if err := s.watch(ctx); err != errConnClosed {
@@ -441,7 +442,7 @@ func TestAgentWatchEventFlood(t *testing.T) {
 		events = append(events, created(testSession(3990+i)), destroyed(testSession(3990+i-8)))
 	}
 	srv := fakeWatchUpstream(t, snapshotOf(testSessions(100000, 100000+maxSnapshotSessions)), events, true)
-	s, f, logs, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+	s, f, logs, ctx := testSupervisor(t, srv)
 	start := time.Now()
 	if err := s.watch(ctx); err != errConnClosed {
 		t.Fatalf("watch: %v, want the connection's end", err)
@@ -459,8 +460,8 @@ func TestAgentWatchEventFlood(t *testing.T) {
 	if procs > maxAgentForwardersPerHost || waiting > maxAgentWaiting {
 		t.Errorf("%d forwarders and %d waiting sessions remembered", procs, waiting)
 	}
-	if len(s.slots) > maxAgentForwardersPerHost || len(s.global) > maxAgentForwardersPerHost {
-		t.Errorf("%d slots of this host and %d of all hosts taken", len(s.slots), len(s.global))
+	if len(s.slots) > maxAgentForwardersPerHost {
+		t.Errorf("%d slots of this host taken", len(s.slots))
 	}
 	if n := logs.count(limitWarning); n != 1 {
 		t.Errorf("warned %d times about the limit, want once", n)
@@ -488,7 +489,7 @@ func TestAgentWatchLeavesNoReader(t *testing.T) {
 	}
 	for range 4 {
 		srv := fakeWatchUpstream(t, snapshotOf(nil), events, false)
-		s, _, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+		s, _, _, ctx := testSupervisor(t, srv)
 		if err := s.watch(ctx); err == nil || !strings.Contains(err.Error(), "invalid session event") {
 			t.Fatalf("watch: %v, want an invalid event", err)
 		}
@@ -500,7 +501,7 @@ func TestAgentWatchLeavesNoReader(t *testing.T) {
 // upstream that never answers it doesn't hold the watch for good.
 func TestAgentWatchSnapshotTimesOut(t *testing.T) {
 	srv := fakeControlUpstream(t, fakeWelcome, nil)
-	s, _, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+	s, _, _, ctx := testSupervisor(t, srv)
 	s.setup = 100 * time.Millisecond
 	start := time.Now()
 	if err := s.watch(ctx); !errors.Is(err, context.DeadlineExceeded) {
@@ -515,7 +516,7 @@ func TestAgentWatchSnapshotTimesOut(t *testing.T) {
 // A host whose sessions come and go, or whose forwarders keep exiting,
 // decides how often a forwarder starts. The lines about that are limited.
 func TestAgentForwarderLogLimited(t *testing.T) {
-	s, _, logs, ctx := testSupervisor(t, nil, make(chan struct{}, maxAgentForwarders))
+	s, _, logs, ctx := testSupervisor(t, nil)
 	s.spawns = newSpawnLimiter(agentSpawnBurst, time.Microsecond)
 	started := make(chan struct{}, 1)
 	s.start = func(ctx context.Context, _ string) (string, error) {
