@@ -33,6 +33,10 @@ type upstream struct {
 	unix bool
 	// life tracks the requests in flight, to end them when the proxy stops.
 	life *lifecycle
+	// dropLog and allowLog limit the log lines the upstream can cause on
+	// its control connections: for what prexy dropped or refused, and for
+	// what it allowed.
+	dropLog, allowLog logLimiter
 }
 
 // Proxy serves every configured upstream.

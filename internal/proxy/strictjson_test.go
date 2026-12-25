@@ -13,6 +13,7 @@ func TestUniqueKeys(t *testing.T) {
 		`[1,"a",{"a":1},{"a":2}]`:           true,
 		`{"a":{"a":{"a":1}},"b":[{"a":1}]}`: true,
 		`{"a":1,"A":2}`:                     true, // case is decode's business
+		`{"a":1e1000,"b":-1E-1000}`:         true, // so are numbers
 		`{"a":1,"a":2}`:                     false,
 		`{"a":1,"b":2,"a":1}`:               false,
 		`{"a":1,"\u0061":2}`:                false, // the same key, escaped

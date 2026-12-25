@@ -39,10 +39,9 @@ func TestAgentBlocksBounded(t *testing.T) {
 func TestAgentBlocksRefuseOddIDs(t *testing.T) {
 	var a agentBlocks
 	long := "block:" + strings.Repeat("a", maxTunnelIDLen)
-	a.add("client:1", long)
-	a.add("client:"+strings.Repeat("a", maxTunnelIDLen), testBlock(1))
-	a.add("", testBlock(2))
-	a.add("client:1", "")
+	if a.add("client:1", long) || a.add("client:"+strings.Repeat("a", maxTunnelIDLen), testBlock(1)) || a.add("", testBlock(2)) || a.add("client:1", "") {
+		t.Fatal("add reports an ID as recorded that it does not record")
+	}
 	if len(a.clients) != 0 {
 		t.Fatalf("remembered %v", a.clients)
 	}

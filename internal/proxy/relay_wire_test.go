@@ -36,7 +36,7 @@ func (s *syncBuffer) String() string {
 }
 
 // wsPair returns the two ends of one WebSocket connection.
-func wsPair(t *testing.T) (dialed, accepted *websocket.Conn) {
+func wsPair(t testing.TB) (dialed, accepted *websocket.Conn) {
 	t.Helper()
 	conns := make(chan *websocket.Conn, 1)
 	done := make(chan struct{})
@@ -68,18 +68,24 @@ type wire struct {
 	client *websocket.Conn // the native client's end
 	server *websocket.Conn // the upstream's end
 	logs   *syncBuffer
+	relay  *relay
+	done   chan struct{} // closed when the relay has ended
 }
 
 func newWire(t *testing.T) *wire {
 	t.Helper()
-	w := &wire{t: t, logs: &syncBuffer{}}
+	w := &wire{t: t, logs: &syncBuffer{}, done: make(chan struct{})}
 	r := testRelay(t)
 	r.log = slog.New(slog.NewTextHandler(w.logs, nil))
+	w.relay = r
 	w.client, r.client = wsPair(t)
 	r.server, w.server = wsPair(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go r.run(ctx)
+	go func() {
+		defer close(w.done)
+		r.run(ctx)
+	}()
 	return w
 }
 

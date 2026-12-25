@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codetales/prexy/internal/config"
 )
@@ -24,12 +26,16 @@ type fakeInspector struct {
 	sessions map[string][]string
 	windows  map[string][]string // by session
 	blocks   map[string][]string // by session
-	down     map[string]bool
+	down     map[string]bool     // upstreams that can't be reached
+	broken   map[string]bool     // upstreams that are reached and give no usable answer
 }
 
 func (f *fakeInspector) Sessions(_ context.Context, up string) ([]string, error) {
 	if f.down[up] {
-		return nil, errors.New("down")
+		return nil, fmt.Errorf("%w: connection refused", ErrUnreachable)
+	}
+	if f.broken[up] {
+		return nil, errors.New("invalid session.list result")
 	}
 	return f.sessions[up], nil
 }
@@ -40,7 +46,7 @@ func (f *fakeInspector) Blocks(_ context.Context, up, s string) ([]string, error
 	return f.blocks[s], nil
 }
 
-func newTestAuth(t *testing.T, permsA ...string) (*Authorizer, *config.Upstream, *fakeInspector) {
+func newTestAuth(t testing.TB, permsA ...string) (*Authorizer, *config.Upstream, *fakeInspector) {
 	t.Helper()
 	a := &config.Upstream{Name: "a", Permissions: permsA}
 	b := &config.Upstream{Name: "b", Permissions: []string{"session.select"}}
@@ -49,6 +55,7 @@ func newTestAuth(t *testing.T, permsA ...string) (*Authorizer, *config.Upstream,
 		windows:  map[string][]string{sessA: {winA}, sessA2: {winA2}},
 		blocks:   map[string][]string{sessA: {blockA}, sessB: {blockB}},
 		down:     map[string]bool{},
+		broken:   map[string]bool{},
 	}
 	return NewAuthorizer([]*config.Upstream{a, b}, fi), a, fi
 }
@@ -106,19 +113,24 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// A session another host reported earlier stays off limits while that host is unreachable.
+// A session another host reported earlier stays off limits while that host is
+// unreachable, whether or not prexy still decides without it.
 func TestDecideRemembersOtherHosts(t *testing.T) {
-	auth, up, fi := newTestAuth(t, "session.select")
-	req := ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`)}
-	if v := auth.Decide(context.Background(), up, req); !v.Allowed() {
-		t.Fatalf("first decide: %+v", v)
-	}
-	// Host a now also claims host b's session, while b is unreachable.
-	fi.sessions["a"] = append(fi.sessions["a"], sessB)
-	fi.down["b"] = true
-	req.Args = json.RawMessage(`{"session_id":"` + sessB + `"}`)
-	if v := auth.Decide(context.Background(), up, req); v.Code != codeRefused {
-		t.Fatalf("claimed session: %+v, want refused", v)
+	for _, mayBeOffline := range []bool{false, true} {
+		for _, wait := range []time.Duration{0, inventoryFresh + time.Second, 100 * time.Hour} {
+			auth, up, fi := newTestAuth(t, "session.select")
+			auth.upstreams[1].MayBeOffline = mayBeOffline
+			clock := newTestClock(auth)
+			if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() {
+				t.Fatalf("first decide: %+v", v)
+			}
+			fi.sessions["a"] = append(fi.sessions["a"], sessB)
+			fi.down["b"] = true
+			clock.advance(wait)
+			if v := auth.Decide(context.Background(), up, selectSession(sessB)); v.Code != codeRefused {
+				t.Fatalf("may be offline %v, %v later: %+v, want refused", mayBeOffline, wait, v)
+			}
+		}
 	}
 }
 
@@ -173,5 +185,286 @@ func TestDecideRebuildsArgs(t *testing.T) {
 	v := auth.Decide(context.Background(), up, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessB + `"}`)})
 	if v.Allowed() || v.Args != nil {
 		t.Errorf("refused action has arguments: %+v", v)
+	}
+}
+
+// testClock is a clock a test moves by hand.
+type testClock struct{ t time.Time }
+
+func (c *testClock) now() time.Time { return c.t }
+
+func (c *testClock) advance(d time.Duration) { c.t = c.t.Add(d) }
+
+func newTestClock(a *Authorizer) *testClock {
+	c := &testClock{t: time.Unix(1_800_000_000, 0)}
+	a.now = c.now
+	return c
+}
+
+func selectSession(id string) ActionRequest {
+	return ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + id + `"}`)}
+}
+
+// A list of sessions longer than prexy checks is not cut short: the decision
+// it is needed for is a refusal, whichever host sent it.
+func TestDecideListTooLong(t *testing.T) {
+	long := append(testSessions(0, maxListedIDs), sessA)
+	for _, host := range []string{"a", "b"} {
+		auth, up, fi := newTestAuth(t, "session.select")
+		fi.sessions[host] = long
+		v := auth.Decide(context.Background(), up, selectSession(sessA))
+		if v.Allowed() || !strings.HasSuffix(v.Message, "nothing was done.") {
+			t.Fatalf("host %s lists %d sessions: %+v, want a refusal", host, len(long), v)
+		}
+		if host == "b" && !strings.Contains(v.Message, `host "b"`) {
+			t.Errorf("the refusal does not name the host: %s", v.Message)
+		}
+		if n := len(auth.known[host].sessionsOrNil()); n != 0 {
+			t.Errorf("%d sessions of the overlong list were kept", n)
+		}
+		// The longest list prexy accepts is checked in full.
+		fi.sessions[host] = long[1:]
+		if v := auth.Decide(context.Background(), up, selectSession(sessA)); v.Allowed() != (host == "a") {
+			t.Fatalf("host %s lists %d sessions, the claimed one last: %+v", host, len(long)-1, v)
+		}
+	}
+}
+
+func (inv *inventory) sessionsOrNil() map[string]time.Time {
+	if inv == nil {
+		return nil
+	}
+	return inv.sessions
+}
+
+// A session another host listed stays that host's for a while after the host
+// stops listing it, then is forgotten.
+func TestDecideSessionRetention(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	clock := newTestClock(auth)
+	decide := func() Verdict { return auth.Decide(context.Background(), up, selectSession(sessB)) }
+	auth.Decide(context.Background(), up, selectSession(sessA)) // host b lists sessB
+	fi.sessions["a"] = append(fi.sessions["a"], sessB)
+	fi.sessions["b"] = nil
+	if v := decide(); v.Code != codeRefused {
+		t.Fatalf("just after host b stopped listing it: %+v, want refused", v)
+	}
+	clock.advance(sessionRetention - time.Second)
+	if v := decide(); v.Code != codeRefused {
+		t.Fatalf("within the retention: %+v, want refused", v)
+	}
+	// While host b can't be asked, nothing it listed is forgotten.
+	fi.down["b"] = true
+	clock.advance(10 * sessionRetention)
+	if v := decide(); v.Code != codeRefused {
+		t.Fatalf("host b unreachable: %+v, want refused", v)
+	}
+	fi.down["b"] = false
+	if v := decide(); !v.Allowed() {
+		t.Fatalf("after the retention: %+v, want allowed", v)
+	}
+	if n := len(auth.known["b"].sessions); n != 0 {
+		t.Fatalf("%d sessions of host b still remembered", n)
+	}
+}
+
+// A host that lists more sessions over time than prexy remembers makes prexy
+// forget some. While it can't tell which, it refuses every session another
+// host claims, and it never keeps more than the limit.
+func TestDecideSessionHistoryBounded(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	clock := newTestClock(auth)
+	decide := func(id string) Verdict { return auth.Decide(context.Background(), up, selectSession(id)) }
+	first := testSession(0)
+	fi.sessions["a"] = append(fi.sessions["a"], first)
+	for i := 0; len(auth.known["b"].sessionsOrNil()) < maxKnownSessions; i++ {
+		fi.sessions["b"] = testSessions(i*maxListedIDs, (i+1)*maxListedIDs)
+		// Host a claims a session host b listed first.
+		if v := decide(first); v.Code != codeRefused {
+			t.Fatalf("listing %d: %+v, want refused", i, v)
+		}
+		clock.advance(time.Second)
+	}
+	// The next listing doesn't fit. Whatever is forgotten, nothing is allowed.
+	fi.sessions["b"] = testSessions(1_000_000, 1_000_000+maxListedIDs)
+	for _, id := range []string{first, sessA} {
+		v := decide(id)
+		if v.Allowed() || !strings.Contains(v.Message, `host "b"`) || !strings.HasSuffix(v.Message, "nothing was done.") {
+			t.Fatalf("over the limit, %s: %+v, want a refusal that names host b", id, v)
+		}
+	}
+	if n := len(auth.known["b"].sessions); n > maxKnownSessions {
+		t.Fatalf("%d sessions remembered, limit %d", n, maxKnownSessions)
+	}
+	for _, id := range fi.sessions["b"] {
+		if _, ok := auth.known["b"].sessions[id]; !ok {
+			t.Fatalf("forgot %s, which host b lists now", id)
+		}
+	}
+	// It stays so until what was forgotten would have been forgotten anyway.
+	fi.sessions["b"] = []string{sessB}
+	clock.advance(sessionRetention - time.Second)
+	if v := decide(sessA); v.Allowed() {
+		t.Fatalf("before the retention has passed: %+v", v)
+	}
+	clock.advance(2 * time.Second)
+	if v := decide(sessA); !v.Allowed() {
+		t.Fatalf("after the retention has passed: %+v", v)
+	}
+	clock.advance(sessionRetention + time.Second)
+	if v := decide(first); !v.Allowed() {
+		t.Fatalf("a session host b stopped listing long ago: %+v", v)
+	}
+	if n := len(auth.known["b"].sessions); n != 1 {
+		t.Fatalf("%d sessions of host b remembered, want 1", n)
+	}
+}
+
+// A host that prexy has not reached since it started has unknown sessions,
+// not none: until it answers once, the other hosts' session.select is
+// refused, and the refusal names it.
+func TestDecidePeerNeverReached(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	fi.down["b"] = true
+	// Host a knows the ID of a session of host b and lists it as its own.
+	fi.sessions["a"] = append(fi.sessions["a"], sessB)
+	for _, id := range []string{sessA, sessB} {
+		v := auth.Decide(context.Background(), up, selectSession(id))
+		if v.Code != codeRefused || !strings.Contains(v.Message, `host "b" can't be reached`) || !strings.Contains(v.Message, "since it started") || !strings.HasSuffix(v.Message, "nothing was done.") {
+			t.Fatalf("%s: %+v, want a refusal that names host b", id, v)
+		}
+		if v.Peers != "b=unknown" {
+			t.Errorf("peers = %q", v.Peers)
+		}
+	}
+	if auth.known["b"] != nil {
+		t.Fatalf("an inventory was recorded for a host that never answered: %+v", auth.known["b"])
+	}
+	// Once it answers, its sessions are known.
+	fi.down["b"] = false
+	if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() || v.Peers != "b=live" {
+		t.Fatalf("after host b came up: %+v", v)
+	}
+	if v := auth.Decide(context.Background(), up, selectSession(sessB)); v.Code != codeRefused {
+		t.Fatalf("host b's session, claimed by host a: %+v, want refused", v)
+	}
+}
+
+// While a host can't be reached, its last list counts for inventoryFresh.
+// After that the host's sessions are no longer known, and prexy refuses until
+// it answers again.
+func TestDecidePeerInventoryGoesStale(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	clock := newTestClock(auth)
+	decide := func(id string) Verdict { return auth.Decide(context.Background(), up, selectSession(id)) }
+	if v := decide(sessA); !v.Allowed() || v.Peers != "b=live" {
+		t.Fatalf("both up: %+v", v)
+	}
+	fi.down["b"] = true
+	clock.advance(inventoryFresh)
+	if v := decide(sessA); !v.Allowed() || v.Peers != "b=cached(2m0s)" {
+		t.Fatalf("host b down, list still fresh: %+v", v)
+	}
+	// A cached list is not refreshed by being used.
+	clock.advance(time.Second)
+	v := decide(sessA)
+	if v.Code != codeRefused || !strings.Contains(v.Message, `host "b" can't be reached`) || !strings.Contains(v.Message, "2m1s ago") || v.Peers != "b=cached(2m1s)" {
+		t.Fatalf("host b down, list stale: %+v", v)
+	}
+	clock.advance(24 * time.Hour)
+	if v := decide(sessA); v.Code != codeRefused {
+		t.Fatalf("host b down for a day: %+v", v)
+	}
+	// The host recovers, with a new session that host a also claims.
+	const newB = "session:0193a1b2-0000-7000-8000-0000000000b2"
+	fi.down["b"] = false
+	fi.sessions["b"] = append(fi.sessions["b"], newB)
+	fi.sessions["a"] = append(fi.sessions["a"], newB)
+	if v := decide(sessA); !v.Allowed() || v.Peers != "b=live" {
+		t.Fatalf("host b back: %+v", v)
+	}
+	if v := decide(newB); v.Code != codeRefused {
+		t.Fatalf("host b's new session, claimed by host a: %+v", v)
+	}
+}
+
+// What a fresh cached list can't show: a session the unreachable host made
+// after it. This is the gap inventoryFresh leaves open, and no more.
+func TestDecidePeerCachedListMissesNewSessions(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	clock := newTestClock(auth)
+	auth.Decide(context.Background(), up, selectSession(sessA))
+	const newB = "session:0193a1b2-0000-7000-8000-0000000000b2"
+	fi.down["b"] = true
+	fi.sessions["a"] = append(fi.sessions["a"], newB)
+	clock.advance(inventoryFresh)
+	if v := auth.Decide(context.Background(), up, selectSession(newB)); !v.Allowed() {
+		t.Fatalf("within inventoryFresh: %+v", v)
+	}
+	clock.advance(time.Second)
+	if v := auth.Decide(context.Background(), up, selectSession(newB)); v.Allowed() {
+		t.Fatalf("past inventoryFresh: %+v", v)
+	}
+}
+
+// A host configured as one that may be offline does not block the others
+// while it can't be reached: prexy goes by its last list, or by none.
+func TestDecidePeerMayBeOffline(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	auth.upstreams[1].MayBeOffline = true
+	clock := newTestClock(auth)
+	decide := func(id string) Verdict { return auth.Decide(context.Background(), up, selectSession(id)) }
+	fi.down["b"] = true
+	if v := decide(sessA); !v.Allowed() || v.Peers != "b=unknown" {
+		t.Fatalf("host b never reached: %+v", v)
+	}
+	fi.down["b"] = false
+	decide(sessA)
+	fi.down["b"] = true
+	clock.advance(100 * time.Hour)
+	if v := decide(sessA); !v.Allowed() || v.Peers != "b=cached(100h0m0s)" {
+		t.Fatalf("host b long gone: %+v", v)
+	}
+	// Reached but without a usable answer is not offline: refuse.
+	fi.down["b"], fi.broken["b"] = false, true
+	v := decide(sessA)
+	if v.Code != codeRefused || !strings.Contains(v.Message, `host "b"`) || v.Peers != "b=invalid" {
+		t.Fatalf("host b answers badly: %+v", v)
+	}
+	// The setting is the unreachable host's: host a's own does not excuse host b.
+	auth.upstreams[0].MayBeOffline, auth.upstreams[1].MayBeOffline = true, false
+	fi.down["b"], fi.broken["b"] = true, false
+	if v := decide(sessA); v.Code != codeRefused {
+		t.Fatalf("only host a may be offline: %+v", v)
+	}
+}
+
+// A host that is reached and gives no usable list is never taken for one
+// without sessions, however fresh its last list is.
+func TestDecidePeerAnswersBadly(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	auth.Decide(context.Background(), up, selectSession(sessA))
+	fi.broken["b"] = true
+	v := auth.Decide(context.Background(), up, selectSession(sessA))
+	if v.Code != codeRefused || !strings.Contains(v.Message, `host "b" did not give prexy a list`) {
+		t.Fatalf("%+v", v)
+	}
+}
+
+// With several peers, every one must be checkable, and the log names each.
+func TestDecideSeveralPeers(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	auth.upstreams = append(auth.upstreams, &config.Upstream{Name: "c", MayBeOffline: true}, &config.Upstream{Name: "d"})
+	fi.down["c"] = true
+	if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() || v.Peers != "b=live c=unknown d=live" {
+		t.Fatalf("%+v", v)
+	}
+	fi.down["d"] = true
+	if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() || v.Peers != "b=live c=unknown d=cached(0s)" {
+		t.Fatalf("%+v", v)
+	}
+	// A decision that doesn't depend on the peers doesn't ask them.
+	if v := auth.Decide(context.Background(), up, ActionRequest{Action: "client.url.open"}); v.Peers != "" {
+		t.Fatalf("peers = %q", v.Peers)
 	}
 }

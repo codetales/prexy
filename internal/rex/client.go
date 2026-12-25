@@ -82,6 +82,13 @@ type Client struct {
 
 // Handshake sends hello on an open control connection, reads the welcome and
 // starts the reader. Events beyond the channel's buffer block the reader.
+//
+// The welcome must settle on APIRevision: every caller reads the server's
+// answers as that revision's shapes. Messages are decoded with encoding/json
+// alone, which takes the last of repeated keys and matches names without
+// regard to case. That is enough here because this client is the only reader
+// of what it receives; callers that act on a payload from an untrusted server
+// decode it strictly themselves.
 func Handshake(ctx context.Context, conn *websocket.Conn, hello Hello) (*Client, error) {
 	hello.Type = "hello"
 	b, _ := json.Marshal(hello)
@@ -97,17 +104,30 @@ func Handshake(ctx context.Context, conn *websocket.Conn, hello Hello) (*Client,
 		return nil, err
 	}
 	if c.Welcome.Type != "welcome" || c.Welcome.Protocol != ControlSubprotocol {
-		return nil, fmt.Errorf("unexpected first message %q", data)
+		return nil, fmt.Errorf("unexpected first message %q", data[:min(len(data), 200)])
+	}
+	if c.Welcome.APIRevision != APIRevision {
+		return nil, fmt.Errorf("the server settled on API revision %d, and prexy needs %d", c.Welcome.APIRevision, APIRevision)
 	}
 	go c.read()
 	return c, nil
 }
 
+// read delivers messages until the connection ends or the server sends one
+// that doesn't decode. Reading stops there, and every waiting and later call
+// fails: the message may have been an answer or an event, so skipping it
+// would leave a caller waiting, or unaware of a change.
 func (c *Client) read() {
 	defer close(c.done)
 	defer close(c.Events)
 	for {
 		_, data, err := c.Conn.Read(context.Background())
+		var m Message
+		if err == nil {
+			if err = json.Unmarshal(data, &m); err != nil {
+				err = fmt.Errorf("undecodable message: %w", err)
+			}
+		}
 		if err != nil {
 			c.mu.Lock()
 			c.err = err
@@ -117,10 +137,6 @@ func (c *Client) read() {
 			}
 			c.mu.Unlock()
 			return
-		}
-		var m Message
-		if json.Unmarshal(data, &m) != nil {
-			continue
 		}
 		switch m.Type {
 		case "response":

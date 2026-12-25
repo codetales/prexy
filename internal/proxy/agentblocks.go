@@ -40,14 +40,17 @@ type agentBlocks struct {
 	order   []string            // tunnel block IDs, the first to forget first
 }
 
-// add records block as an agent tunnel that client created through prexy.
-func (a *agentBlocks) add(client, block string) {
+// add records block as an agent tunnel that client created through prexy,
+// and reports whether it did. An empty or overlong ID is not recorded, and
+// so never matched by has: the tunnel is not owned.
+func (a *agentBlocks) add(client, block string) bool {
 	if client == "" || block == "" || len(client) > maxTunnelIDLen || len(block) > maxTunnelIDLen {
-		return // never matched by has: not owned
+		return false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.addLocked(client, block)
+	return true
 }
 
 func (a *agentBlocks) addLocked(client, block string) {
