@@ -165,8 +165,8 @@ func (s *agentSupervisor) watch(ctx context.Context) error {
 		return err
 	}
 	// After input that isn't valid the upstream gets no goodbye. Either way
-	// closing stops the client's reader, so nothing of the connection stays
-	// behind, and never waits for the upstream.
+	// closing never waits for the upstream, and ends the client's reader, so
+	// nothing of the connection stays behind.
 	invalid := false
 	defer func() {
 		if invalid {

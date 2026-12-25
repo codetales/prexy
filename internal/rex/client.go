@@ -235,10 +235,11 @@ func (c *Client) CallMessage(ctx context.Context, method string, payload any) (M
 }
 
 // Close ends the connection with a normal close frame, so that the server
-// forgets the client at once, and stops the reader. It does not wait for the
-// server's answer: the close handshake runs in the background, where an
-// untrusted server that never answers holds only the connection, for the few
-// seconds the WebSocket library waits before it drops it.
+// forgets the client at once. It does not wait for the server's answer: the
+// close handshake runs in the background, where an untrusted server that
+// never answers holds only the connection and its reader, for the few
+// seconds the WebSocket library waits before it drops the connection. A
+// reader that waits to hand over an event stops at once.
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
 		close(c.closed)
@@ -246,7 +247,7 @@ func (c *Client) Close() {
 	})
 }
 
-// CloseNow drops the connection without a close frame and stops the reader.
+// CloseNow drops the connection without a close frame, which stops the reader.
 func (c *Client) CloseNow() {
 	c.closeOnce.Do(func() { close(c.closed) })
 	c.Conn.CloseNow()
