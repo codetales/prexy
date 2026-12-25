@@ -1,7 +1,7 @@
 package proxy_test
 
-// Tests of the HTTP surface against a fake, hostile upstream, which needs no
-// rex binary.
+// Tests of the HTTP surface and the lifecycle against a fake, hostile
+// upstream, which needs no rex binary.
 
 import (
 	"context"
@@ -350,5 +350,58 @@ func TestUpstreamRedirectNotRelayed(t *testing.T) {
 	}
 	if n := reached.Load(); n != 0 {
 		t.Fatalf("the redirect target got %d requests, want none", n)
+	}
+}
+
+// Stopping prexy must end the connections it relays, on both sides, while
+// the process lives on: they are hijacked, so closing the HTTP server alone
+// leaves them open.
+func TestStopEndsRelayedConnections(t *testing.T) {
+	for _, unix := range []bool{false, true} {
+		f := newFakeUpstream(t)
+		base, hc, stop := startProxy(t, f.URL, unix)
+		wsBase := strings.Replace(base, "http", "ws", 1)
+		clientEnded := make(chan error, 2)
+		for path, protocol := range map[string]string{"/api/control": rex.ControlSubprotocol, "/api/data": "rex.data.terminal.v1"} {
+			c, _, err := websocket.Dial(ctx(t), wsBase+path, &websocket.DialOptions{HTTPClient: hc, Subprotocols: []string{protocol}})
+			if err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			defer c.CloseNow()
+			go func() {
+				_, _, err := c.Read(context.Background())
+				clientEnded <- fmt.Errorf("%s: %w", path, err)
+			}()
+		}
+		// Both relays are up once the upstream has accepted both.
+		for deadline := time.Now().Add(5 * time.Second); len(f.requests()) < 2; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the upstream saw %v", f.requests())
+			}
+		}
+		select {
+		case err := <-clientEnded:
+			t.Fatalf("a connection ended before the stop: %v", err)
+		case err := <-f.ended:
+			t.Fatalf("an upstream connection ended before the stop: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if took := stop(); took > 2*time.Second {
+			t.Errorf("Run took %v to return", took)
+		}
+		for i := 0; i < 2; i++ {
+			for side, ch := range map[string]chan error{"client": clientEnded, "upstream": f.ended} {
+				select {
+				case err := <-ch:
+					// A dropped connection, not a close frame: the upstream
+					// keeps the client for a reconnect.
+					if code := websocket.CloseStatus(err); code != -1 {
+						t.Errorf("%s side got close status %d, want a dropped connection", side, code)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("a %s connection is still open after the stop (unix=%v)", side, unix)
+				}
+			}
+		}
 	}
 }

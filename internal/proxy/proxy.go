@@ -31,12 +31,73 @@ type upstream struct {
 	// unix is set when the listener is a Unix socket, which browsers can't
 	// reach, so the Host and browser checks for TCP don't apply.
 	unix bool
+	// life tracks the requests in flight, to end them when the proxy stops.
+	life *lifecycle
 }
 
 // Proxy serves every configured upstream.
 type Proxy struct {
-	ups []*upstream
-	log *slog.Logger
+	ups  []*upstream
+	log  *slog.Logger
+	life *lifecycle
+}
+
+// stopTimeout bounds how long Run waits for connections to end once stopped.
+const stopTimeout = 5 * time.Second
+
+// lifecycle ends the proxy's connections when it stops. Control and data
+// connections are hijacked from the HTTP server, so closing the server
+// doesn't reach them: they run under ctx instead, and are counted so that
+// stopping can wait for them.
+type lifecycle struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex
+	stopped bool
+	active  sync.WaitGroup
+}
+
+func newLifecycle() *lifecycle {
+	l := &lifecycle{}
+	l.ctx, l.cancel = context.WithCancel(context.Background())
+	return l
+}
+
+// enter counts a request in. It reports false once the proxy has stopped.
+func (l *lifecycle) enter() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return false
+	}
+	l.active.Add(1)
+	return true
+}
+
+func (l *lifecycle) leave() { l.active.Done() }
+
+// stop refuses new requests and cancels ctx, which ends the ones in flight.
+func (l *lifecycle) stop() {
+	l.mu.Lock()
+	l.stopped = true
+	l.mu.Unlock()
+	l.cancel()
+}
+
+// wait reports whether every request ended within d.
+func (l *lifecycle) wait(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		l.active.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 // New builds a Proxy. version is reported to upstreams by prexy's own connections.
@@ -50,16 +111,16 @@ func New(cfg *config.Config, log *slog.Logger, version string) *Proxy {
 		cfgs = append(cfgs, u)
 	}
 	auth := NewAuthorizer(cfgs, &serverInspector{servers: servers, version: version})
-	p := &Proxy{log: log}
+	p := &Proxy{log: log, life: newLifecycle()}
 	for _, u := range cfgs {
-		p.ups = append(p.ups, newUpstream(u, servers[u.Name], auth, log))
+		p.ups = append(p.ups, newUpstream(u, servers[u.Name], auth, log, p.life))
 	}
 	return p
 }
 
-func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *slog.Logger) *upstream {
+func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *slog.Logger, life *lifecycle) *upstream {
 	base := srv.BaseURL
-	u := &upstream{cfg: cfg, srv: srv, auth: auth, log: log}
+	u := &upstream{cfg: cfg, srv: srv, auth: auth, log: log, life: life}
 	u.rp = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(base)
@@ -82,8 +143,9 @@ func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *s
 	return u
 }
 
-// Run listens on every upstream's address until ctx ends. Unix sockets are
-// removed when it returns.
+// Run listens on every upstream's address until ctx ends. It then drops
+// every client and upstream connection and waits, up to stopTimeout, for them
+// to end. Unix sockets are removed when it returns. A Proxy runs once.
 func (p *Proxy) Run(ctx context.Context) error {
 	var servers []*http.Server
 	var listeners []net.Listener
@@ -140,15 +202,23 @@ func (p *Proxy) Run(ctx context.Context) error {
 	}
 	stopAgents()
 	agents.Wait()
+	// Control and data connections are dropped, not closed with a close
+	// frame, on both sides: the upstream then keeps the client's state for a
+	// reconnect, and the client sees a lost connection, as it does when prexy
+	// crashes, and reconnects once prexy is back.
+	p.life.stop()
 	var wg sync.WaitGroup
 	for _, s := range servers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.Close() // closes the listeners; control relays end with their connections
+			s.Close() // closes the listeners and plain requests, not hijacked connections
 		}()
 	}
 	wg.Wait()
+	if !p.life.wait(stopTimeout) {
+		p.log.Warn("connections were still open when prexy stopped")
+	}
 	closeAll()
 	return nil
 }
@@ -271,6 +341,11 @@ func fromBrowser(r *http.Request) bool {
 
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setInert(w.Header())
+	if !u.life.enter() {
+		http.Error(w, `{"error":"prexy: stopping"}`, http.StatusServiceUnavailable)
+		return
+	}
+	defer u.life.leave()
 	if !u.unix && !loopbackHost(r.Host) {
 		// Guards against DNS rebinding from a web page in a local browser.
 		http.Error(w, `{"error":"prexy: unexpected Host"}`, http.StatusForbidden)
@@ -292,7 +367,12 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/control":
 		u.serveControl(w, r)
 	case pass:
-		u.rp.ServeHTTP(&relayWriter{ResponseWriter: w}, r)
+		// A data stream is hijacked and outlives the HTTP server, so it
+		// also ends when the proxy stops.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer context.AfterFunc(u.life.ctx, cancel)()
+		u.rp.ServeHTTP(&relayWriter{ResponseWriter: w}, r.WithContext(ctx))
 	default:
 		http.NotFound(w, r)
 	}
@@ -337,7 +417,7 @@ func (u *upstream) serveControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rl := &relay{up: u, client: client, server: server, log: u.log}
-	// Relays outlive the request context: http.Server.Close ends them by
-	// closing the connections.
-	rl.run(context.WithoutCancel(r.Context()))
+	// Relays outlive the request context, and end when the proxy stops:
+	// canceling the context drops both connections.
+	rl.run(u.life.ctx)
 }
