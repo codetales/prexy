@@ -98,6 +98,6 @@ in front of you while you do.
 
 ## 7. Documents
 
-- [ ] The revision in the README (status, How it works) and in
+- [ ] The revision in the README (status), [how-it-works.md](how-it-works.md) and
       [security.md](security.md) (threat model, invariants, known gaps).
 - [ ] This file, if a step was missing.

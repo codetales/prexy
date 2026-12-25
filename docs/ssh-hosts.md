@@ -49,7 +49,8 @@ Reach a host over SSH with a `command` upstream. Don't add it to Rex.app as
 
    If the host is often off or out of reach, consider `may_be_offline = true`
    so that it doesn't block `session.select` on your other hosts. The
-   [README](../README.md#what-sessionselect-requires) says what that costs.
+   [How prexy works](how-it-works.md#what-sessionselect-requires) says what
+   that costs.
 5. **Reload and point Rex.app at it:** run `prexy start` to restart with the
    new config, then add the host in Rex.app with the socket path.
 
@@ -78,4 +79,4 @@ Otherwise anything that can reach that port bypasses prexy.
 ## SSH agent forwarding
 
 To use your SSH keys in the host's terminals, see
-[SSH agent forwarding](../README.md#ssh-agent-forwarding) in the README.
+[SSH agent forwarding](configuration.md#ssh-agent-forwarding).
