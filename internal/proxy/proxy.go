@@ -4,12 +4,13 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -152,18 +153,19 @@ func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *s
 	return u
 }
 
-// Run listens on every upstream's address until ctx ends. It then drops
-// every client and upstream connection and waits, up to stopTimeout, for them
-// to end. Unix sockets are removed when it returns. A Proxy runs once.
+// Run listens on every upstream's address until ctx ends or a listener
+// fails. It then drops every client and upstream connection and waits, up to
+// stopTimeout, for them to end. Unix sockets are removed when it returns. It
+// returns the error of a listener that failed, so that the process exits
+// with an error and its supervisor starts it again. A Proxy runs once.
 func (p *Proxy) Run(ctx context.Context) error {
-	var servers []*http.Server
+	// Every listener is opened before any is served, as listen requires.
 	var listeners []net.Listener
 	closeAll := func() {
 		for _, ln := range listeners {
 			ln.Close()
 		}
 	}
-	errc := make(chan error, len(p.ups))
 	for _, u := range p.ups {
 		network, addr, err := config.ParseListen(u.cfg.Listen)
 		if err != nil {
@@ -177,13 +179,25 @@ func (p *Proxy) Run(ctx context.Context) error {
 		}
 		listeners = append(listeners, ln)
 		u.unix = network == "unix"
-		s := &http.Server{Handler: u, ReadHeaderTimeout: 10 * time.Second}
-		servers = append(servers, s)
 		p.log.Info("listening", "upstream", u.cfg.Name, "listen", network+":"+ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.cfg.Command, "permissions", u.cfg.Permissions)
 		if !u.unix {
 			p.log.Warn("a TCP listener accepts every local user and process; a Unix socket accepts only this user", "upstream", u.cfg.Name)
+		} else if open := sharedDir(filepath.Dir(addr)); open != "" {
+			p.log.Warn("the directory of the Unix socket can be written by other users, who could put a socket of their own in its place; use a directory only you can write", "upstream", u.cfg.Name, "directory", filepath.Dir(addr), "mode", open)
 		}
-		go func() { errc <- s.Serve(ln) }()
+	}
+	return p.serve(ctx, listeners)
+}
+
+// serve serves each upstream on its listener, in the order of p.ups, and
+// closes the listeners when it returns; see Run.
+func (p *Proxy) serve(ctx context.Context, listeners []net.Listener) error {
+	var servers []*http.Server
+	errc := make(chan error, len(p.ups))
+	for i, u := range p.ups {
+		s := &http.Server{Handler: u, ReadHeaderTimeout: 10 * time.Second}
+		servers = append(servers, s)
+		go func() { errc <- fmt.Errorf("upstream %q: %w", u.cfg.Name, s.Serve(listeners[i])) }()
 	}
 	// SSH agent forwarders connect through the listeners, so start them now
 	// and stop them before the listeners close.
@@ -205,12 +219,15 @@ func (p *Proxy) Run(ctx context.Context) error {
 			sup.run(agentCtx)
 		}()
 	}
+	// A listener that stops accepting while prexy runs has failed: its
+	// upstream can't be reached through prexy any more. Everything is shut
+	// down as on a stop, and the error is returned.
+	var failed error
 	select {
 	case <-ctx.Done():
 	case err := <-errc:
-		if !errors.Is(err, http.ErrServerClosed) {
-			p.log.Error("listener failed", "err", err)
-		}
+		failed = fmt.Errorf("listener failed: %w", err)
+		p.log.Error("a listener failed; stopping", "err", err)
 	}
 	stopAgents()
 	agents.Wait()
@@ -231,8 +248,10 @@ func (p *Proxy) Run(ctx context.Context) error {
 	if !p.life.wait(stopTimeout) {
 		p.log.Warn("connections were still open when prexy stopped")
 	}
-	closeAll()
-	return nil
+	for _, ln := range listeners {
+		ln.Close()
+	}
+	return failed
 }
 
 // Handler returns the HTTP handler of the named upstream, for tests.
@@ -342,13 +361,23 @@ func (w *relayWriter) Write(b []byte) (int, error) {
 // cross-origin requests, and current ones send Sec-Fetch-* with every
 // request to a loopback address, including a typed or linked navigation,
 // which has no Origin. A header that is present but empty counts.
-func fromBrowser(r *http.Request) bool {
+func fromBrowser(r *http.Request) (header string, ok bool) {
 	for _, k := range []string{"Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
 		if _, ok := r.Header[k]; ok {
-			return true
+			return k, true
 		}
 	}
-	return false
+	return "", false
+}
+
+// refuse answers a request prexy does not serve, and logs why: a refusal
+// that leaves no trace is hard to tell from a prexy that isn't running. The
+// requests come from local programs, which decide how many there are, so the
+// lines are limited and what they quote of a request is cut short.
+func (u *upstream) refuse(w http.ResponseWriter, r *http.Request, status int, body, reason string) {
+	u.edgeLog.log(u.log.Warn, "refused a request", "upstream", u.cfg.Name, "status", status, "reason", reason,
+		"method", truncate(r.Method, 16), "path", truncate(r.URL.Path, 128))
+	http.Error(w, body, status)
 }
 
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -360,18 +389,20 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer u.life.leave()
 	if !u.unix && !loopbackHost(r.Host) {
 		// Guards against DNS rebinding from a web page in a local browser.
-		http.Error(w, `{"error":"prexy: unexpected Host"}`, http.StatusForbidden)
+		u.refuse(w, r, http.StatusForbidden, `{"error":"prexy: unexpected Host"}`,
+			"the Host header "+fmt.Sprintf("%q", truncate(r.Host, 128))+" is not a loopback address")
 		return
 	}
-	if !u.unix && fromBrowser(r) {
+	if header, ok := fromBrowser(r); !u.unix && ok {
 		// Refused on every path, same-origin included, before the upstream
 		// is dialed. A browser that sends none of these headers can still
 		// navigate to a document path; what it gets is inert, see setInert.
-		http.Error(w, `{"error":"prexy: browser requests are not relayed"}`, http.StatusForbidden)
+		u.refuse(w, r, http.StatusForbidden, `{"error":"prexy: browser requests are not relayed"}`,
+			"the request has the header "+header+", which only browsers send, and a TCP listener refuses browsers; if the Rex client sends it, listen on a Unix socket, which no browser can reach")
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		u.refuse(w, r, http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "the method is neither GET nor HEAD")
 		return
 	}
 	_, pass := passTypes[r.URL.Path]
@@ -386,7 +417,7 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer context.AfterFunc(u.life.ctx, cancel)()
 		u.rp.ServeHTTP(&relayWriter{ResponseWriter: w}, r.WithContext(ctx))
 	default:
-		http.NotFound(w, r)
+		u.refuse(w, r, http.StatusNotFound, "404 page not found", "prexy does not relay this path")
 	}
 }
 
@@ -402,8 +433,48 @@ func loopbackHost(hostport string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// headerHas reports whether one of the comma-separated values of a header
+// is token, in any case.
+func headerHas(h http.Header, key, token string) bool {
+	for _, line := range h.Values(key) {
+		for _, v := range strings.Split(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(v), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// controlUpgrade checks that a request to /api/control is a WebSocket
+// handshake for the control protocol, as far as that can be told before the
+// upstream is asked. It returns the status and the reason to refuse it with,
+// or a zero status.
+func controlUpgrade(r *http.Request) (status int, reason string) {
+	switch {
+	case r.Method != http.MethodGet || !headerHas(r.Header, "Connection", "Upgrade") || !headerHas(r.Header, "Upgrade", "websocket"):
+		return http.StatusUpgradeRequired, "the request to /api/control is not a WebSocket handshake"
+	case r.Header.Get("Sec-WebSocket-Version") != "13" || r.Header.Get("Sec-WebSocket-Key") == "":
+		return http.StatusBadRequest, "the WebSocket handshake is not one of version 13 with a key"
+	case !headerHas(r.Header, "Sec-WebSocket-Protocol", rex.ControlSubprotocol):
+		return http.StatusBadRequest, "the WebSocket handshake does not offer the subprotocol " + rex.ControlSubprotocol
+	}
+	return 0, ""
+}
+
 func (u *upstream) serveControl(w http.ResponseWriter, r *http.Request) {
-	// Dial the server first, so a client sees an HTTP error if it is unreachable.
+	// Only a handshake for the control protocol gets as far as the upstream:
+	// a connection to it is a process for a command upstream, and on a TCP
+	// listener any local program can send requests.
+	if status, reason := controlUpgrade(r); status != 0 {
+		if status == http.StatusUpgradeRequired {
+			w.Header().Set("Connection", "Upgrade")
+			w.Header().Set("Upgrade", "websocket")
+		}
+		u.refuse(w, r, status, `{"error":"prexy: /api/control takes WebSocket connections for `+rex.ControlSubprotocol+`"}`, reason)
+		return
+	}
+	// Dial the server before answering, so a client sees an HTTP error if it is unreachable.
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	server, err := u.srv.DialControl(ctx, true)
 	cancel()
