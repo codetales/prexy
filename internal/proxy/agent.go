@@ -25,11 +25,12 @@ const (
 	// process with a control connection through prexy, which for a command
 	// upstream is one more process (such as ssh). 32 is far more sessions than
 	// a person keeps open on one host.
+	//
+	// There is no cap over all hosts together. One would be a pool the hosts
+	// compete for, in which a few hosts at their own cap leave nothing for
+	// the rest. The hosts with the permission are the user's choice, so the
+	// most forwarders prexy runs is this cap times their number.
 	maxAgentForwardersPerHost = 32
-	// maxAgentForwarders caps the forwarders of all hosts together. It is
-	// twice the per-host cap, so a single host at its cap leaves room for the
-	// others.
-	maxAgentForwarders = 64
 	// maxAgentWaiting caps the sessions remembered while no forwarder slot is
 	// free. Sessions beyond it get no agent until the next snapshot.
 	maxAgentWaiting = maxAgentForwardersPerHost
@@ -51,17 +52,14 @@ const (
 	agentLimitLogEvery = time.Minute
 )
 
-// agentSlots holds one token per running forwarder of any host.
-var agentSlots = make(chan struct{}, maxAgentForwarders)
-
 // agentSupervisor keeps this computer's SSH agent forwarded into every
 // session of one upstream. It watches the upstream's sessions over a
 // connection of its own and runs one `rex forward ssh-agent` per session,
 // through prexy's own listener, so the forward passes the same checks as one
 // started by hand. Rex's CLI does the forwarding itself.
 //
-// The upstream is not trusted: the number of forwarders is capped per host
-// and overall, process starts are rate-limited, and a snapshot or event that
+// The upstream is not trusted: the number of forwarders is capped per host,
+// process starts are rate-limited, and a snapshot or event that
 // doesn't decode cleanly changes nothing and makes the supervisor watch anew.
 type agentSupervisor struct {
 	up       *upstream
@@ -74,7 +72,6 @@ type agentSupervisor struct {
 	// start of its output. Tests replace it.
 	start  func(ctx context.Context, sessionID string) (string, error)
 	slots  chan struct{} // one token per forwarder of this host
-	global chan struct{} // one token per forwarder of any host
 	spawns *spawnLimiter
 	retry  time.Duration // how often waiting sessions are tried again
 	setup  time.Duration // how long the watch may take to connect and get a snapshot
@@ -103,8 +100,8 @@ func newAgentSupervisor(u *upstream, network, addr string) (*agentSupervisor, er
 	}
 	s := &agentSupervisor{
 		up: u, rexBin: bin, endpoint: ep, socket: config.ExpandHome(u.cfg.SSHAgentSocket),
-		log:   u.log.With("upstream", u.cfg.Name),
-		slots: make(chan struct{}, maxAgentForwardersPerHost), global: agentSlots,
+		log:    u.log.With("upstream", u.cfg.Name),
+		slots:  make(chan struct{}, maxAgentForwardersPerHost),
 		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: agentRetryWaiting, setup: agentWatchSetup,
 		procs: map[string]context.CancelFunc{}, waiting: map[string]bool{},
 	}
@@ -318,7 +315,7 @@ func (s *agentSupervisor) ensureLocked(ctx context.Context, sessionID string) bo
 	if _, ok := s.procs[sessionID]; ok {
 		return true
 	}
-	if limit := s.acquire(); limit != "" {
+	if !s.acquire() {
 		if len(s.waiting) < maxAgentWaiting {
 			s.waiting[sessionID] = true
 		}
@@ -326,7 +323,7 @@ func (s *agentSupervisor) ensureLocked(ctx context.Context, sessionID string) bo
 		// upstream decides how often a limit is reached.
 		if !s.full && time.Since(s.lastFull) >= agentLimitLogEvery {
 			s.lastFull = time.Now()
-			s.log.Warn("SSH agent forwarding: forwarder limit reached; further sessions get no agent until forwarders stop", "limit", limit)
+			s.log.Warn("SSH agent forwarding: forwarder limit reached; further sessions get no agent until forwarders stop", "limit", "per host")
 		}
 		s.full = true
 		return false
@@ -343,26 +340,17 @@ func (s *agentSupervisor) ensureLocked(ctx context.Context, sessionID string) bo
 	return true
 }
 
-// acquire takes a forwarder slot, or names the limit that leaves none.
-func (s *agentSupervisor) acquire() (limit string) {
+// acquire takes a forwarder slot, and reports false if the host has none left.
+func (s *agentSupervisor) acquire() bool {
 	select {
 	case s.slots <- struct{}{}:
+		return true
 	default:
-		return "per host"
-	}
-	select {
-	case s.global <- struct{}{}:
-		return ""
-	default:
-		<-s.slots
-		return "all hosts"
+		return false
 	}
 }
 
-func (s *agentSupervisor) release() {
-	<-s.global
-	<-s.slots
-}
+func (s *agentSupervisor) release() { <-s.slots }
 
 // startWaiting gives waiting sessions the slots that have come free.
 func (s *agentSupervisor) startWaiting(ctx context.Context) {
