@@ -171,6 +171,9 @@ func (p *Proxy) Run(ctx context.Context) error {
 		s := &http.Server{Handler: u, ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, s)
 		p.log.Info("listening", "upstream", u.cfg.Name, "listen", network+":"+ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.cfg.Command, "permissions", u.cfg.Permissions)
+		if !u.unix {
+			p.log.Warn("a TCP listener accepts every local user and process; a Unix socket accepts only this user", "upstream", u.cfg.Name)
+		}
 		go func() { errc <- s.Serve(ln) }()
 	}
 	// SSH agent forwarders connect through the listeners, so start them now
