@@ -1,0 +1,84 @@
+package proxy
+
+import (
+	"encoding/json"
+)
+
+// Tunnel checks: a tunnel makes the client open local connections, so its
+// connection requests pass only for the SSH agent tunnels that agentBlocks
+// remembers. The request that creates one is recognized here, and changes of
+// a tunnel's owner are followed.
+
+// agentTunnelRequest reports whether a session.new_block payload creates an
+// SSH agent tunnel, and returns the payload without options.client_target.
+func agentTunnelRequest(payload json.RawMessage) (json.RawMessage, bool) {
+	var p map[string]json.RawMessage
+	if json.Unmarshal(payload, &p) != nil {
+		return payload, false
+	}
+	var flavor string
+	json.Unmarshal(p["flavor"], &flavor)
+	var opts map[string]json.RawMessage
+	json.Unmarshal(p["options"], &opts)
+	if flavor != "com.superlogical.tunnel.listen" || string(opts["ssh_agent"]) != "true" {
+		return payload, false
+	}
+	delete(opts, "client_target")
+	p["options"], _ = json.Marshal(opts)
+	out, _ := json.Marshal(p)
+	return out, true
+}
+
+// noteOwnerChange follows a block_owner_changed event. When this client
+// becomes the owner of an SSH agent tunnel created through prexy, such as a
+// forwarder that reconnected as a new client and claimed its tunnel again with
+// session.own_block, the tunnel's connection requests are allowed for it too.
+// It returns false for an event it can't read, which is then dropped.
+func (r *relay) noteOwnerChange(payload json.RawMessage) bool {
+	var ev struct {
+		Payload struct {
+			Event struct {
+				Payload struct {
+					BlockID string `json:"block_id"`
+					Owner   string `json:"owner"`
+				} `json:"payload"`
+			} `json:"event"`
+		} `json:"payload"`
+	}
+	if decode(payload, &ev) != nil {
+		return false
+	}
+	p := ev.Payload.Event.Payload
+	me := r.me()
+	if me == "" || p.Owner != me || !r.up.cfg.Allows("ssh-agent") {
+		return true
+	}
+	if !r.up.agentBlocks.has(me, p.BlockID) && r.up.agentBlocks.adopt(me, p.BlockID) {
+		r.log.Info("SSH agent forward taken over", "upstream", r.up.cfg.Name, "block", p.BlockID, "client", me)
+	}
+	return true
+}
+
+// allowTunnel passes a tunnel's connection_requested only when it is for an
+// SSH agent tunnel this client created through prexy, addressed to this
+// client, on a host with the ssh-agent permission.
+func (r *relay) allowTunnel(payload json.RawMessage) bool {
+	var ev struct {
+		Payload struct {
+			Event struct {
+				Payload struct {
+					BlockID string `json:"block_id"`
+					Payload struct {
+						Client string `json:"client"`
+					} `json:"payload"`
+				} `json:"payload"`
+			} `json:"event"`
+		} `json:"payload"`
+	}
+	if decode(payload, &ev) != nil {
+		return false
+	}
+	be := ev.Payload.Event.Payload
+	me := r.me()
+	return r.up.cfg.Allows("ssh-agent") && me != "" && be.Payload.Client == me && r.up.agentBlocks.has(me, be.BlockID)
+}
