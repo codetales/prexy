@@ -27,7 +27,7 @@ var forwardServerEvents = map[string]bool{
 	"client_left":                  true,
 	"client_performed":             true,
 	"client_prompt_ended":          true,
-	"client_prompt_requested":      true, // passed through like Rex.app with Remote Control off; see docs/threat-review.md
+	"client_prompt_requested":      true, // passed through like Rex.app with Remote Control off; see docs/security.md
 	"client_script_events_dropped": true,
 	"event_dropped":                true,
 	"hosts_changed":                true,
