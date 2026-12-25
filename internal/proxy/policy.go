@@ -126,6 +126,48 @@ type Authorizer struct {
 
 	mu    sync.Mutex
 	known map[string]*inventory // by upstream name
+	spent map[string]*lookups   // by upstream name
+}
+
+// Each decision that gets as far as asking the upstreams opens a connection
+// to the requester and to every other upstream, which for a command upstream
+// is a process each. The requester decides how many decisions there are, so
+// they are limited for each requester: decideBurst at once, which covers
+// what a person or a script asks for, then one every decideEvery. A request
+// past that is refused without a query. Nothing is cached to save queries:
+// every decision that is made asks every upstream anew.
+const (
+	decideBurst = 32
+	decideEvery = time.Second
+)
+
+// lookups is the token bucket of one upstream's decisions.
+type lookups struct {
+	spent int       // decisions made and not yet earned back
+	last  time.Time // when spent was last brought up to date
+}
+
+// mayAsk takes one of the requester's decisions, and reports false if it
+// has none left.
+func (a *Authorizer) mayAsk(requester string) bool {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	l := a.spent[requester]
+	if l == nil {
+		l = &lookups{last: now}
+		a.spent[requester] = l
+	}
+	if earned := int(now.Sub(l.last) / decideEvery); earned >= l.spent {
+		l.spent, l.last = 0, now
+	} else {
+		l.spent, l.last = l.spent-earned, l.last.Add(time.Duration(earned)*decideEvery)
+	}
+	if l.spent >= decideBurst {
+		return false
+	}
+	l.spent++
+	return true
 }
 
 // NewAuthorizer builds an Authorizer over all configured upstreams.
@@ -133,7 +175,7 @@ func NewAuthorizer(ups []*config.Upstream, inspect Inspector) *Authorizer {
 	return &Authorizer{
 		upstreams: ups, inspect: inspect,
 		decideTimeout: decideTimeout, ownTimeout: ownTimeout, peerTimeout: peerTimeout,
-		now: time.Now, known: map[string]*inventory{},
+		now: time.Now, known: map[string]*inventory{}, spent: map[string]*lookups{},
 	}
 }
 
@@ -273,6 +315,9 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 	}
 	if req.BlockID != "" && req.SessionID == "" {
 		return deny(codeBadRequest, "prexy: the request names a block without its session; nothing was done.")
+	}
+	if !a.mayAsk(up.Name) {
+		return deny(codeRefused, "prexy: host %q asked for too many actions in a short time. Try again in a moment; nothing was done.", up.Name)
 	}
 	octx, cancel := context.WithTimeout(ctx, a.ownTimeout)
 	own, err := a.listSessions(octx, up.Name)

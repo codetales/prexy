@@ -64,6 +64,12 @@ type actionResult struct {
 	OrderedAfter  string            `json:"ordered_after,omitempty"`
 }
 
+// maxQueuedActions bounds the client actions prexy checks in one
+// client.action result. Each check of a permitted action asks every
+// upstream, and one result can hold tens of thousands of entries. Rex.app
+// queues one or two. Entries past the limit are removed, never allowed.
+const maxQueuedActions = 16
+
 // queuedAction is one entry of client_actions.
 type queuedAction struct {
 	Action string          `json:"action"`
@@ -73,8 +79,9 @@ type queuedAction struct {
 // filterActionResult checks every client action queued in a client.action
 // result against the upstream's permissions, and maps ordered_after back to
 // the client's request id. The result is rebuilt: an allowed action carries
-// the name and arguments prexy checked, and the others are left out. It
-// returns nil for a result it can't read.
+// the name and arguments prexy checked, and the others are left out, as are
+// all past the first maxQueuedActions. It returns nil for a result it can't
+// read.
 func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage) json.RawMessage {
 	var p actionResult
 	if err := decode(payload, &p); err != nil {
@@ -83,6 +90,10 @@ func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage)
 	}
 	p.OrderedAfter, _ = strings.CutPrefix(p.OrderedAfter, clientIDPrefix)
 	kept := []json.RawMessage{}
+	if n := len(p.ClientActions); n > maxQueuedActions {
+		r.warn("removed queued client actions past the limit", "queued", n, "limit", maxQueuedActions)
+		p.ClientActions = p.ClientActions[:maxQueuedActions]
+	}
 	for _, q := range p.ClientActions {
 		var a queuedAction
 		if err := decode(q, &a); err != nil {

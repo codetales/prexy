@@ -373,6 +373,58 @@ func (s *slowWindows) Windows(ctx context.Context, up, session string) ([]string
 	return s.windows[session], nil
 }
 
+// A host decides how many actions it asks for, and each decision asks
+// every host. Past decideBurst at once, and one every decideEvery after,
+// the request is refused without asking anyone.
+func TestDecideRateLimited(t *testing.T) {
+	auth, up, fi := newTestAuth(t, "session.select")
+	clock := newTestClock(auth)
+	// Requests that are refused before any host is asked cost nothing.
+	for range 10 * decideBurst {
+		auth.Decide(context.Background(), up, ActionRequest{Action: "client.url.open"})
+		auth.Decide(context.Background(), up, selectSession("nope"))
+	}
+	for i := range decideBurst {
+		if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() {
+			t.Fatalf("decision %d: %+v", i+1, v)
+		}
+	}
+	asked := fi.listings("a") + fi.listings("b")
+	if asked != 2*decideBurst {
+		t.Fatalf("the hosts were asked %d times for %d decisions", asked, decideBurst)
+	}
+	for range 1000 {
+		v := auth.Decide(context.Background(), up, selectSession(sessA))
+		if v.Allowed() || v.Code != codeRefused || !strings.Contains(v.Message, "too many") || !strings.HasSuffix(v.Message, "nothing was done.") {
+			t.Fatalf("past the limit: %+v, want refused", v)
+		}
+	}
+	if n := fi.listings("a") + fi.listings("b"); n != asked {
+		t.Errorf("the hosts were asked %d more times past the limit", n-asked)
+	}
+	// Another host's decisions are its own.
+	if v := auth.Decide(context.Background(), auth.upstreams[1], selectSession(sessB)); !v.Allowed() {
+		t.Errorf("host b, while host a is past its limit: %+v", v)
+	}
+	// One more for every decideEvery that passes, and a full burst after a
+	// quiet spell.
+	for _, tt := range []struct {
+		wait time.Duration
+		want int
+	}{{decideEvery, 1}, {3 * decideEvery, 3}, {time.Hour, decideBurst}} {
+		clock.advance(tt.wait)
+		allowed := 0
+		for range 2 * decideBurst {
+			if auth.Decide(context.Background(), up, selectSession(sessA)).Allowed() {
+				allowed++
+			}
+		}
+		if allowed != tt.want {
+			t.Errorf("%v later: %d decisions made, want %d", tt.wait, allowed, tt.want)
+		}
+	}
+}
+
 // Only an explicit approval allows: a Verdict nobody decided on denies.
 func TestVerdictZeroValueDenies(t *testing.T) {
 	if (Verdict{}).Allowed() {
