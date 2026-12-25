@@ -18,8 +18,6 @@ import (
 	"github.com/codetales/prexy/internal/service"
 )
 
-var version = "dev"
-
 const usage = `Usage:
   prexy run [--config PATH] [-v]   run in the foreground (the default)
   prexy setup [--config PATH]      install and start the macOS LaunchAgent
@@ -63,7 +61,7 @@ func main() {
 			return err
 		})
 	case "version":
-		fmt.Println("prexy", version)
+		fmt.Println(versionLine())
 	case "help":
 		fmt.Printf(usage, config.DefaultPath())
 	default:
@@ -90,7 +88,7 @@ func run(args []string) error {
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Parse(args)
 	if *showVersion {
-		fmt.Println("prexy", version)
+		fmt.Println(versionLine())
 		return nil
 	}
 	level := slog.LevelInfo
@@ -130,6 +128,9 @@ func setup(args []string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
+	// Under Homebrew the resolved path names one version's directory, which
+	// `brew upgrade` deletes; record the path that survives upgrades.
+	exe = service.StableProgram(exe)
 	_, logPath, err := service.Paths()
 	if err != nil {
 		return err
