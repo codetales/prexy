@@ -43,6 +43,9 @@ const (
 	agentSpawnEvery = time.Second
 	// agentRetryWaiting is how often waiting sessions are tried again.
 	agentRetryWaiting = 5 * time.Second
+	// agentWatchSetup bounds how long the session watch may take to connect
+	// and get its first snapshot.
+	agentWatchSetup = 20 * time.Second
 	// agentLimitLogEvery is the least time between two warnings that a
 	// forwarder limit was reached, so a flood of events can't flood the log.
 	agentLimitLogEvery = time.Minute
@@ -74,6 +77,7 @@ type agentSupervisor struct {
 	global chan struct{} // one token per forwarder of any host
 	spawns *spawnLimiter
 	retry  time.Duration // how often waiting sessions are tried again
+	setup  time.Duration // how long the watch may take to connect and get a snapshot
 
 	mu       sync.Mutex
 	procs    map[string]context.CancelFunc // session ID -> stop its forwarder
@@ -96,7 +100,7 @@ func newAgentSupervisor(u *upstream, network, addr string) (*agentSupervisor, er
 		up: u, rexBin: bin, endpoint: ep, socket: config.ExpandHome(u.cfg.SSHAgentSocket),
 		log:   u.log.With("upstream", u.cfg.Name),
 		slots: make(chan struct{}, maxAgentForwardersPerHost), global: agentSlots,
-		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: agentRetryWaiting,
+		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: agentRetryWaiting, setup: agentWatchSetup,
 		procs: map[string]context.CancelFunc{}, waiting: map[string]bool{},
 	}
 	s.start = s.rexForward
@@ -139,33 +143,36 @@ func (s *agentSupervisor) run(ctx context.Context) {
 // ends or the upstream sends a snapshot or session event that isn't valid;
 // run then watches again after a delay.
 func (s *agentSupervisor) watch(ctx context.Context) error {
-	dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	// The time covers the connection, the handshake and the snapshot.
+	dctx, cancel := context.WithTimeout(ctx, s.setup)
+	defer cancel()
 	conn, err := s.up.srv.DialControl(dctx, false)
 	if err != nil {
-		cancel()
 		return err
 	}
+	conn.SetReadLimit(maxOwnMessageBytes)
 	c, err := rex.Handshake(dctx, conn, rex.Hello{
 		APIRevision: rex.APIRevision, APIMinRevision: rex.APIRevision,
 		Client: &rex.ClientInfo{Kind: "other", Name: "prexy-agent-watch"},
 	})
-	cancel()
 	if err != nil {
 		conn.CloseNow()
 		return err
 	}
-	// After input that isn't valid the upstream gets no goodbye: waiting for
-	// its answer to one would hold up the next watch.
+	// After input that isn't valid the upstream gets no goodbye. Either way
+	// closing stops the client's reader, so nothing of the connection stays
+	// behind, and never waits for the upstream.
 	invalid := false
 	defer func() {
 		if invalid {
-			c.Conn.CloseNow()
+			c.CloseNow()
 		} else {
 			c.Close()
 		}
 	}()
-	res, err := c.Call(ctx, "session.attach_all", map[string]string{"event_scope": "session"})
+	res, err := c.Call(dctx, "session.attach_all", map[string]string{"event_scope": "session"})
 	if err != nil {
+		invalid = true
 		return err
 	}
 	sessions, err := decodeSessionList(res)

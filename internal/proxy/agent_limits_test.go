@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -58,7 +59,7 @@ func testSupervisor(t *testing.T, srv *rex.Server, global chan struct{}) (*agent
 	s := &agentSupervisor{
 		up: &upstream{srv: srv}, log: slog.New(slog.NewTextHandler(logs, nil)), start: f.start,
 		slots: make(chan struct{}, maxAgentForwardersPerHost), global: global,
-		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: 5 * time.Millisecond,
+		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: 5 * time.Millisecond, setup: 5 * time.Second,
 		procs: map[string]context.CancelFunc{}, waiting: map[string]bool{},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -464,4 +465,49 @@ func TestAgentWatchEventFlood(t *testing.T) {
 	if n := logs.count(limitWarning); n != 1 {
 		t.Errorf("warned %d times about the limit, want once", n)
 	}
+}
+
+// clientReaders counts the goroutines that read a connection of prexy's own.
+func clientReaders() int {
+	buf := make([]byte, 8<<20)
+	return strings.Count(string(buf[:runtime.Stack(buf, true)]), "rex.(*Client).read")
+}
+
+// A watch that gives up its connection leaves nothing of it behind, even
+// when the upstream has sent more events than the watch took: the reader
+// that waits to hand one over stops, and the events it holds are released.
+func TestAgentWatchLeavesNoReader(t *testing.T) {
+	const other = `{"type":"other","payload":{}}`
+	var events []string
+	for range 400 {
+		events = append(events, other)
+	}
+	events = append(events, created("nope"))
+	for range 400 {
+		events = append(events, other)
+	}
+	for range 4 {
+		srv := fakeWatchUpstream(t, snapshotOf(nil), events, false)
+		s, _, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+		if err := s.watch(ctx); err == nil || !strings.Contains(err.Error(), "invalid session event") {
+			t.Fatalf("watch: %v, want an invalid event", err)
+		}
+	}
+	eventually(t, "the watches' readers to stop", func() bool { return clientReaders() == 0 })
+}
+
+// The watch's first request has a time limit like its connection: an
+// upstream that never answers it doesn't hold the watch for good.
+func TestAgentWatchSnapshotTimesOut(t *testing.T) {
+	srv := fakeControlUpstream(t, fakeWelcome, nil)
+	s, _, _, ctx := testSupervisor(t, srv, make(chan struct{}, maxAgentForwarders))
+	s.setup = 100 * time.Millisecond
+	start := time.Now()
+	if err := s.watch(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("watch: %v, want a timeout", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("the watch waited %v for its snapshot", d)
+	}
+	eventually(t, "the watch's reader to stop", func() bool { return clientReaders() == 0 })
 }

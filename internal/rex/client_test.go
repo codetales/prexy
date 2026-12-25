@@ -102,3 +102,69 @@ func TestClientStopsAtUndecodableMessage(t *testing.T) {
 		cancel()
 	}
 }
+
+// eventServer welcomes the client, sends more events than the client
+// buffers, and then reads until the connection ends.
+func eventServer(t *testing.T) *Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{ControlSubprotocol}})
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		c.Read(r.Context()) // hello
+		c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"welcome","protocol":"rex.control.v1","api_revision":31}`))
+		for range 4 * eventBuffer {
+			c.Write(r.Context(), websocket.MessageText, []byte(`{"type":"event","seq":1,"payload":{}}`))
+		}
+		c.Read(r.Context())
+	}))
+	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close() })
+	return NewServer(config.Endpoint{Scheme: "http", Host: strings.TrimPrefix(srv.URL, "http://")})
+}
+
+// Closing the client stops its reader even while the reader waits to hand
+// over an event that nobody takes, and fails the calls that wait. Otherwise
+// the reader and the events it holds would stay behind for good.
+func TestClientCloseStopsBlockedReader(t *testing.T) {
+	for name, closeClient := range map[string]func(*Client){
+		"Close":    (*Client).Close,
+		"CloseNow": (*Client).CloseNow,
+	} {
+		c, err := handshake(t, eventServer(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Nothing takes the events: the reader fills the buffer and blocks.
+		for deadline := time.Now().Add(5 * time.Second); len(c.Events) < cap(c.Events); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the events did not fill the buffer", name)
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		called := make(chan error, 1)
+		go func() {
+			_, err := c.Call(context.Background(), "session.list", nil)
+			called <- err
+		}()
+		time.Sleep(20 * time.Millisecond)
+		closeClient(c)
+		select {
+		case <-c.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the reader is still running", name)
+		}
+		select {
+		case err := <-called:
+			if err == nil {
+				t.Errorf("%s: a call was answered after the client was closed", name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: a call is still waiting", name)
+		}
+		if _, err := c.Call(context.Background(), "session.list", nil); err == nil {
+			t.Errorf("%s: a later call succeeded", name)
+		}
+	}
+}
