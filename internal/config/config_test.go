@@ -142,6 +142,15 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
+// A list can't carry the rules that open needs, and the error says what to
+// write instead.
+func TestLoadOpenInListSaysHow(t *testing.T) {
+	_, err := Load(write(t, "[[upstream]]\nname = \"a\"\nlisten = \"127.0.0.1:7301\"\nendpoint = \"http://h:1\"\npermissions = [\"open\"]\n"))
+	if err == nil || !strings.Contains(err.Error(), "[upstream.permissions.open]") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestParseListen(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	tests := []struct{ in, network, addr string }{

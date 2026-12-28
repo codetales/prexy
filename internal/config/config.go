@@ -228,6 +228,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+			if p == "open" {
+				return fmt.Errorf("%s: the open permission needs rules, so it is written as a table: use [upstream.permissions.open] in place of the permissions list", where)
+			}
 }
 
 // Allows reports whether the upstream has the given permission.
