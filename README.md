@@ -3,16 +3,28 @@
 Prexy lets you turn on Rex.app's Remote Control and choose what each
 untrusted Rex server can ask your Mac to do.
 
-Remote Control is a global Rex.app setting. With it enabled, a server you
-connect to directly can ask Rex.app to open URLs and files, add hosts, or
-change settings. Put Prexy between Rex.app and untrusted servers such as
-agent sandboxes and shared machines. Each server gets its own listener
-and starts with no permissions for client actions or SSH agent forwarding.
+[Rex](https://www.superlogical.com/rex) is a terminal multiplexer, and
+Rex.app is its Mac client. Remote Control is a global Rex.app setting.
+With it enabled, a server you connect to directly can ask Rex.app to open
+URLs and files, add hosts, or change settings. Put Prexy between Rex.app
+and untrusted servers such as AI agent sandboxes and shared machines. Each
+server gets its own listener and its own permissions, and starts with none.
 
-Terminal sessions and normal commands still work through Prexy. Tools on
-the server keep using `rex do` and `rex open`. Prexy refuses client
-actions you haven't granted. Read the [security model](docs/security.md)
-for the traffic that still gets through.
+Through Prexy:
+
+- **Terminals work as before.** Sessions, input, output and the requests
+  Rex.app makes itself pass through.
+- **A server can ask for three things, each only if you grant it:**
+  switching Rex.app to one of its sessions, using your SSH agent, and
+  opening URLs that match rules you write. See [Permissions](#permissions).
+- **Everything else a server asks of your Mac is refused.** That covers
+  every other client action that `rex do` can request, such as changing
+  settings or adding hosts, any `rex open` you haven't allowed, and
+  reverse forwards (`rex forward new -R`). No setting allows these.
+
+Some traffic still reaches Rex.app unchecked, such as terminal escape
+sequences. Read the [security model](docs/security.md) before you rely on
+Prexy.
 
 ## Install
 
@@ -22,27 +34,47 @@ brew install codetales/tap/prexy
 
 You can also download the archive for your OS and CPU from
 [Releases](https://github.com/codetales/prexy/releases), extract it, and put
-`prexy` on your `PATH`. If you have Go 1.27.5 or later, you can install
-from source with `go install github.com/codetales/prexy/cmd/prexy@latest`.
+`prexy` on your `PATH`. Each release lists its changes and has build
+provenance that you can check with the GitHub CLI:
 
-Prexy supports macOS and Linux on arm64 and amd64. The steps below use
-Rex.app on macOS. Both Rex.app and the Rex server must support Rex API
-revision 31. See the [Rex.app test results](docs/security.md#observed-with-rexapp-100-2026-12-15)
-and [remaining checks](docs/security.md#not-yet-verified-against-rexapp).
+```sh
+gh attestation verify prexy_1.2.3_darwin_arm64.tar.gz --repo codetales/prexy
+```
+
+If you have Go 1.27.5 or later, you can install from source with
+`go install github.com/codetales/prexy/cmd/prexy@latest`.
+
+Release builds exist for macOS and Linux on arm64 and amd64. This guide
+uses Rex.app on macOS, where `prexy setup` installs a service. On Linux,
+[run Prexy in the foreground or under your service manager](docs/configuration.md#in-the-foreground-and-on-linux).
+
+Rex.app and the Rex server must both support Rex API revision 31.
+`rex version` prints the revisions a build supports.
+
+> **Test status.** The automated tests run Prexy against a real Rex
+> server with a stand-in for Rex.app. The checks with Rex.app itself were
+> made on an earlier build and haven't been repeated for this one. The
+> `ssh` upstream, the macOS service and `rex open` have not been tried
+> with Rex.app. [Compatibility](docs/compatibility.md) has the details.
 
 ## Quick start
 
 1. **Get the server ready.** This example uses an SSH host called
-   `devbox`. Install `socat` and start Rex on that host. SSH must log in
-   without prompting as the user who runs Rex. Set `ForwardAgent no` for
-   the host in SSH's configuration. Check that SSH can find both `socat`
-   and the running server's `unix://` endpoint.
+   `devbox`. On that host:
+
+   - Rex is running.
+   - `socat` is installed.
+   - SSH logs in without prompting, as the user who runs Rex.
+   - `ForwardAgent no` is set for the host in your SSH configuration.
+
+   Check from your Mac that SSH finds both programs:
 
    ```sh
    ssh -a -o BatchMode=yes devbox 'command -v socat && rex --autostart=false whoami --json'
    ```
 
-   See [SSH setup and its common errors](docs/configuration.md#ssh-hosts),
+   The output should have the path of `socat` and an `"endpoint"` that
+   starts with `unix://`. See [SSH setup](docs/configuration.md#ssh),
    or choose a [different upstream type](docs/configuration.md#upstreams).
 
 2. **Configure Prexy.** Create `~/.config/prexy/config.toml`. If you set
@@ -57,55 +89,71 @@ and [remaining checks](docs/security.md#not-yet-verified-against-rexapp).
    ```
 
 3. **Start the listener.** Run `prexy setup` on your Mac. It installs and
-   starts a user LaunchAgent and prints the endpoint for each host. For a
-   foreground run, including on Linux, use `prexy run`.
+   starts a user LaunchAgent and prints the endpoint for each upstream.
 
 4. **Connect Rex.app through Prexy.** Add a host in Rex.app using the
    absolute path printed by `prexy setup`, for example
-   `/Users/me/.prexy/devbox.sock`. Open a terminal on the host to check
+   `/Users/me/.prexy/devbox.sock`. Open a terminal on that host to check
    that it connects.
 
-5. **Enable Remote Control.** Remove direct entries for untrusted hosts
-   from Rex.app and disconnect any direct connections to them before you
-   turn on Remote Control under **Settings → Server → Client Info**.
-   Reach every untrusted host through Prexy while the switch is on. For
-   an SSH, sandbox, or container upstream, leave Rex on its Unix socket
-   and remove any network listener or published Rex port you no longer need.
-   See [Using Prexy for untrusted hosts](docs/security.md#using-prexy-for-untrusted-hosts).
+5. **Enable Remote Control.** First remove Rex.app's direct entries for
+   untrusted servers and disconnect from them. Then turn on Remote Control
+   under **Settings → Server → Client Info**. While it is on, reach every
+   untrusted server through Prexy.
+   [Using Prexy for untrusted servers](docs/security.md#using-prexy-for-untrusted-servers)
+   has the full list of what to close.
 
-After a configuration change or upgrade, restart with `prexy start` if
-you use the macOS service. `prexy status` shows the service state and
-log path. See [Troubleshooting](docs/configuration.md#troubleshooting)
-if a host fails to connect or an action is refused.
+6. **Watch it work.** Open two sessions on `devbox`. In a terminal there,
+   `rex client ls --short=false` shows Rex.app's client ID and
+   `rex ls --short=false` shows the session IDs. Ask for something the
+   configuration allows, then for something it doesn't:
+
+   ```sh
+   rex -C 'APP_CLIENT_ID' do session.select session_id='OTHER_SESSION_ID'
+   rex -C 'APP_CLIENT_ID' do client.tab.new
+   ```
+
+   Rex.app switches to the other session. The second command opens
+   nothing and prints Prexy's refusal:
+
+   ```
+   Prexy does not permit upstream "Devbox" to perform client.tab.new on this computer; nothing was done.
+   ```
+
+After a configuration change or upgrade, restart the service with
+`prexy start`. `prexy status` shows the service state and log path. See
+[Troubleshooting](docs/configuration.md#troubleshooting) if a server
+fails to connect or an action is refused.
 
 ## Permissions
 
+An upstream without `permissions` is granted nothing. These three are
+the only permissions.
+
 | Permission | Grants |
 | --- | --- |
-| `session.select` | Lets the server ask Rex.app to switch to a session the server lists as its own. See [what Prexy checks](docs/how-it-works.md#what-sessionselect-requires). |
-| `ssh-agent` | Forwards your SSH agent into the server's sessions while Prexy runs. The server can request signatures from your agent. See [requirements and exposure](docs/configuration.md#ssh-agent-forwarding). |
-| `open` | Controls which web, localhost and file URLs the server can ask Rex.app to open. Configure it in the permissions table. See [Rex open permissions](docs/open-permissions.md). |
+| `session.select` | The server can ask Rex.app to switch to a session the server lists as its own. |
+| `ssh-agent` | Prexy forwards your SSH agent into the server's sessions while it runs. The server can have your agent sign, as with `ssh -A`. |
+| `open` | `rex open` on the server can open the web, localhost and file URLs that your rules allow. |
 
-Omit `permissions` or set it to `[]` to disable all grants. To try
-`session.select`, open two sessions on the proxied host. In a terminal
-there, use `rex client ls --short=false` for Rex.app's client ID and
-`rex ls --short=false` for the other session's ID. Replace the
-placeholders below with those IDs:
-
-```sh
-rex -C 'APP_CLIENT_ID' do session.select session_id='OTHER_SESSION_ID'
-```
+[Permissions](docs/configuration.md#permissions) shows how to write each
+one and what it exposes.
 
 ## Documentation
 
-- [Configuration and running](docs/configuration.md) covers the file,
-  upstreams, service commands, and troubleshooting.
-- [Rex open permissions](docs/open-permissions.md) covers URL rules and local forwards.
-- [How Prexy works](docs/how-it-works.md) describes what it checks, relays,
-  and refuses.
-- [Security model](docs/security.md) covers the threat model, known gaps,
-  and what has been tested.
-- [Reporting vulnerabilities](SECURITY.md) explains how to report privately.
+- [Configuration and running](docs/configuration.md): the file, upstreams,
+  permissions, commands, and troubleshooting.
+- [Open permissions](docs/open-permissions.md): URL rules and local
+  forwards for `rex open`.
+- [How Prexy works](docs/how-it-works.md): what it checks, relays, and
+  refuses.
+- [Security model](docs/security.md): the threat model, what still reaches
+  Rex.app, and known gaps.
+- [Limits](docs/limits.md): the fixed bounds on what a server can make
+  Prexy do.
+- [Compatibility](docs/compatibility.md): supported Rex versions and what
+  has been tested with Rex.app.
+- [Reporting vulnerabilities](SECURITY.md) and [contributing](CONTRIBUTING.md).
 
 ## License
 

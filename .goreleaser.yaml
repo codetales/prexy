@@ -37,6 +37,7 @@ archives:
       - LICENSE
       - README.md
       - SECURITY.md
+      - CONTRIBUTING.md
       - docs/*.md
 
 checksum:

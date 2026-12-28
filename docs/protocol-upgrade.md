@@ -49,8 +49,8 @@ what it does.
 | `internal/proxy/proxy.go` | `passTypes`: the HTTP paths served and their content types. |
 | `internal/rex/dial.go` | `ControlSubprotocol` and `MaxMessageBytes`. |
 
-Keep the [authorization invariants](security.md#authorization-invariants)
-in front of you while you do.
+Keep the [authorization invariants](invariants.md) in front of you while
+you do.
 
 ## 3. Change the revision
 
@@ -94,12 +94,13 @@ in front of you while you do.
       Rex.app, with `prexy run -v`.
 - [ ] Read the log for `dropped unknown message` and `dropped event` lines
       you didn't cause. Each is traffic the allow lists don't know.
-- [ ] Record what you saw in [security.md](security.md), in a new dated
-      "Observed with Rex.app …" section. Keep the older ones.
+- [ ] Record what you saw in [compatibility.md](compatibility.md), in a
+      new dated section under "Checked with Rex.app". Keep the older ones.
 
 ## 7. Documents
 
 - [ ] Update the revision in the [README](../README.md),
+      [compatibility page](compatibility.md#supported-versions),
       [configuration reference](configuration.md#troubleshooting),
       [design overview](how-it-works.md#how-messages-are-read), and
       [security model](security.md).
