@@ -24,8 +24,9 @@ exercises launchd or Homebrew.
 ### Rex.app 1.0.0, 2026-12-15
 
 These results come from a live session with Rex.app behind a Prexy build
-from before the first release, with Remote Control on and an sbx sandbox
-as the upstream. That build did not yet rebuild messages strictly, verify
+from before the first release, with Remote Control on. The upstream was an
+sbx sandbox reached through a `command` upstream that ran `sbx exec`; the
+`sbx` upstream type did not exist yet. That build did not yet rebuild messages strictly, verify
 the welcome, or have the `open` permission. Nothing below has been
 repeated with a released build.
 
@@ -66,8 +67,9 @@ The behaviours below still need a check with the real Rex.app.
 
 - **The `ssh`, `sbx` and `docker` upstreams.** They were tried on Linux
   only: `ssh` against a local SSH server, `docker` against a local
-  container, and `sbx` not at all, only through a stand-in that takes
-  `sbx exec NAME COMMAND…`. Not tried: the real `sbx`, macOS, launchd's
+  container, and `sbx` against a stand-in that takes
+  `sbx exec NAME COMMAND…`. Not tried: the `sbx` upstream type with the
+  real `sbx`, macOS, launchd's
   environment, and Rex.app's many connections at once over one shared SSH
   connection.
 - **Browser headers.** Whether Rex.app sends `Origin` or a `Sec-Fetch-*`
@@ -91,8 +93,8 @@ The behaviours below still need a check with the real Rex.app.
 - **Allowed URL opens.** The Linux integration test observed the
   `client.url.open` arguments with a stand-in client and reached the
   upstream service through the forwarded port. Mac-side browser and file
-  handling still need verification with Rex.app.
-  [Manual checklist](manual-checklist.md#rex-open-permissions)
+  handling still need verification with Rex.app, using the
+  [open checks](manual-checklist.md#rex-open-permissions) in the checklist.
 - **HTTP paths and types.** Whether Rex.app needs `/llms.txt` or
   `/llms.html`, and whether it minds the content types Prexy sets.
 - **Rebuilt messages.** How Rex.app takes a welcome and envelopes without

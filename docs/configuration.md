@@ -203,6 +203,10 @@ allow = [{ origin = "github.com", paths = ["/login/device"] }]
 ```
 
 A `[upstream.permissions]` table belongs to the `[[upstream]]` above it.
+Write the upstream's other keys, such as `local_forwards` and
+`ssh_agent_socket`, above the `[upstream.permissions]` header. TOML reads
+a key below a table header as part of that table, and Prexy then rejects
+it as an unknown permission.
 
 ### SSH agent forwarding
 
@@ -278,8 +282,11 @@ names an upstream and its `listen` address, which is the endpoint to give
 your Rex client. Use Ctrl+C to stop, and start it again to apply
 configuration changes.
 
-`prexy setup`, `start`, `stop` and `status` work only on macOS. On Linux,
-run `prexy run` under your service manager. A systemd user unit, saved as
+macOS is the platform Prexy is used and tested on, with Rex.app as the
+client. The Linux builds are for Rex clients on other platforms as they
+ship. `prexy setup`, `start`, `stop` and `status` work only on macOS. On
+Linux, run `prexy run` under your service manager. A systemd user unit,
+saved as
 `~/.config/systemd/user/prexy.service`:
 
 ```ini
@@ -295,7 +302,9 @@ WantedBy=default.target
 ```
 
 Change `ExecStart` to where `prexy` is installed, then run
-`systemctl --user enable --now prexy`.
+`systemctl --user enable --now prexy`. The unit doesn't get your shell's
+environment. If Prexy can't find `ssh`, `docker`, `sbx` or `rex`, add an
+`Environment=PATH=…` line to `[Service]`.
 
 ### Uninstalling
 
@@ -317,7 +326,7 @@ In service mode the log is `~/Library/Logs/prexy.log`.
 | The socket exists but Rex.app won't connect | A running listener can still have an unreachable upstream. Look for `asking for the server's socket` or `upstream request failed` in the log. Run the upstream command as the same user and with the same environment as Prexy. |
 | It works in the foreground but fails as a service | Check the `PATH` saved by `prexy setup` and any shell-only settings your transport or agent uses. Rerun setup if the executable, config path, or `PATH` changed. |
 | `no common API revision` | Run `rex version` on the server and check Rex.app's version. Both must support API revision 31. |
-| An action prints `Prexy does not permit upstream …` | The upstream doesn't have the permission for that action. Only the three [permissions](#permissions) can be granted. |
+| An action prints `Prexy does not permit upstream …` | The upstream doesn't have the permission for that action. See [Permissions](#permissions) for what can be granted. |
 | `session.select` fails | Check the permission and Rex.app's Remote Control switch. Use the full session ID from `rex ls --short=false` on the requesting server. Read the refusal reason in the log. If Prexy can't list the sessions within two seconds, check how long the upstream takes to connect. |
 | `rex open` is refused | The refusal says which rule failed: the scheme, the open policy, the localhost port, or a missing local forward. Check the upstream's `permissions.open` against [Open permissions](open-permissions.md). The log records the refusal without the URL. |
 | A localhost `rex open` is refused | The port must be listed under the URL's scheme in `permissions.open.localhost` and in the same upstream's `local_forwards`. Look for `local forward ready` for that port. If the forwarder keeps exiting, check that Prexy can find `rex` and that the upstream has a session. See [Localhost](open-permissions.md#localhost). |

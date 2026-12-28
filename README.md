@@ -9,6 +9,8 @@ With it enabled, a server you connect to directly can ask Rex.app to open
 URLs and files, add hosts, or change settings. Put Prexy between Rex.app
 and untrusted servers such as AI agent sandboxes and shared machines. Each
 server gets its own listener and its own permissions, and starts with none.
+Prexy's configuration has an `[[upstream]]` entry for each server, so
+these pages call a configured server an upstream.
 
 Through Prexy:
 
@@ -22,8 +24,9 @@ Through Prexy:
   settings or adding hosts, any `rex open` you haven't allowed, and
   reverse forwards (`rex forward new -R`). No setting allows these.
 
-Some traffic still reaches Rex.app unchecked, such as terminal escape
-sequences. Read the [security model](docs/security.md) before you rely on
+Terminal output still reaches Rex.app unchecked, escape sequences
+included. A program on the server can write your clipboard that way, for
+example. Read the [security model](docs/security.md) before you rely on
 Prexy.
 
 ## Install
@@ -44,8 +47,9 @@ gh attestation verify prexy_1.2.3_darwin_arm64.tar.gz --repo codetales/prexy
 If you have Go 1.27.5 or later, you can install from source with
 `go install github.com/codetales/prexy/cmd/prexy@latest`.
 
-Release builds exist for macOS and Linux on arm64 and amd64. This guide
-uses Rex.app on macOS, where `prexy setup` installs a service. On Linux,
+Release builds exist for macOS and Linux on arm64 and amd64. macOS with
+Rex.app is the focus for now, and what this guide covers. The Linux
+builds are for Rex clients on other platforms as they ship. There,
 [run Prexy in the foreground or under your service manager](docs/configuration.md#in-the-foreground-and-on-linux).
 
 Rex.app and the Rex server must both support Rex API revision 31.
@@ -87,6 +91,11 @@ Rex.app and the Rex server must both support Rex API revision 31.
    ssh = { host = "devbox" }
    permissions = ["session.select"]
    ```
+
+   For a server in an sbx sandbox or a Docker container, replace the
+   `ssh` line with `sbx = { sandbox = "dev" }` or
+   `docker = { container = "web-1", user = "dev" }`. Step 1 then needs
+   only Rex and `socat` inside it.
 
 3. **Start the listener.** Run `prexy setup` on your Mac. It installs and
    starts a user LaunchAgent and prints the endpoint for each upstream.

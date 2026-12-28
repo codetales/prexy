@@ -2,8 +2,8 @@
 
 ## Reporting a vulnerability
 
-Report vulnerabilities using GitHub's private reporting form.
-[Report a vulnerability](https://github.com/codetales/prexy/security/advisories/new)
+Report vulnerabilities through GitHub's
+[private reporting form](https://github.com/codetales/prexy/security/advisories/new).
 
 A useful report says:
 

@@ -6,6 +6,11 @@ Through Prexy, each such request is checked against the upstream's
 the request is refused. The same policy applies to opens that a server
 queues in its answer to a key binding.
 
+You rarely type `rex open` yourself. A Rex terminal sets `BROWSER` to
+`rex-open` for the programs it starts, so a tool on the server that signs
+in through the browser, such as `gh auth login`, calls it for you. Without
+a rule for that tool's URL, its browser step is refused.
+
 A policy has these parts, each optional and each off by default:
 
 | Key | Controls |
@@ -125,6 +130,9 @@ local_forwards = [5173]
 localhost = { http = [5173] }
 ```
 
+Write `local_forwards` above the `[upstream.permissions]` header. TOML
+reads a key below a table header as part of that table.
+
 - **`local_forwards`** lists the server's loopback ports to forward. For
   each, Prexy runs `rex forward open --url-only` through its own listener
   while it runs. The forward listens on a free port on `127.0.0.1` on
@@ -181,13 +189,13 @@ A refused `rex open` prints Prexy's reason, such as
 queued open is removed. Prexy logs each allowed and refused open without
 the URL.
 
-Direct and queued opens share a per-upstream budget with `session.select`.
-The budget allows a burst of 32 and replenishes by one action per second.
-The budget applies to opens with or without session or block metadata.
-[Prexy limits](limits.md)
+Direct and queued opens share a per-upstream budget with `session.select`:
+a burst of 32, replenished by one per second. See [Limits](limits.md).
 
 A mistake in the policy, such as an unknown key or a malformed origin, is
-a configuration error, and Prexy doesn't start.
+a configuration error, and Prexy doesn't start. One mistake is not caught
+at startup: a port under `localhost` that is missing from `local_forwards`.
+Opens of that port are refused for want of a forward.
 
 [How Prexy works](how-it-works.md) and the
 [security model](security.md) describe the checks behind this.
