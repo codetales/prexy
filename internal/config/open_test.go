@@ -46,9 +46,9 @@ allow = true
 origin = "docs.example.com"
 paths = ["/admin"]
 [[upstream]]
-name = "legacy"
+name = "list"
 listen = "127.0.0.1:7303"
-endpoint = "http://legacy.example:7297"
+endpoint = "http://list.example:7297"
 permissions = ["session.select", "ssh-agent"]
 [[upstream]]
 name = "nested"

@@ -102,8 +102,6 @@ func TestLoadErrors(t *testing.T) {
 	tests := map[string]string{
 		"empty":                "",
 		"unknown key":          base + "colour = \"red\"\n",
-		"may_be_offline":       base + "may_be_offline = true\n",
-		"may_be_offline false": base + "may_be_offline = false\n",
 		"no name":              "[[upstream]]\nlisten = \"127.0.0.1:1\"\nendpoint = \"http://h:1\"\n",
 		"public listen":        strings.Replace(base, "127.0.0.1", "0.0.0.0", 1),
 		"hostname listen":      strings.Replace(base, "127.0.0.1", "example.com", 1),
@@ -141,15 +139,6 @@ func TestLoadErrors(t *testing.T) {
 		if _, err := Load(write(t, body)); err == nil {
 			t.Errorf("%s: no error", name)
 		}
-	}
-}
-
-// may_be_offline is refused with a message that says what to do, not as an
-// unknown key.
-func TestLoadMayBeOfflineSaysWhy(t *testing.T) {
-	_, err := Load(write(t, "[[upstream]]\nname = \"a\"\nlisten = \"127.0.0.1:7301\"\nendpoint = \"http://h:1\"\nmay_be_offline = true\n"))
-	if err == nil || !strings.Contains(err.Error(), "may_be_offline is no longer used") {
-		t.Fatalf("got %v", err)
 	}
 }
 

@@ -67,11 +67,6 @@ type Upstream struct {
 	// SSHAgentSocket is the agent to forward with the ssh-agent permission,
 	// such as 1Password's socket. Empty means Prexy's own SSH_AUTH_SOCK.
 	SSHAgentSocket string `toml:"ssh_agent_socket"`
-	// MayBeOffline is no longer used and is refused if set: it told Prexy
-	// to let the other upstreams select sessions while this one was
-	// unreachable, when Prexy still asked every upstream before a
-	// session.select. The key is kept so that the error can say so.
-	MayBeOffline *bool `toml:"may_be_offline"`
 }
 
 // SSH is a server on an SSH host.
@@ -205,9 +200,6 @@ func (c *Config) Validate() error {
 		listens[network+" "+addr] = true
 		if _, err := u.Target(); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
-		}
-		if u.MayBeOffline != nil {
-			return fmt.Errorf("%s: may_be_offline is no longer used, remove it: an upstream that can't be reached no longer holds up session.select on the others", where)
 		}
 		if u.SSHAgentSocket != "" {
 			if !u.Allows("ssh-agent") {
