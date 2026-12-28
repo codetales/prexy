@@ -15,7 +15,7 @@ upstreams.
 | --- | --- | --- |
 | Time for the requesting server to list its sessions | 2 seconds | The request is refused. |
 | Time for one authorization, queries included | 5 seconds | The request is refused. |
-| Authorizations that ask the requesting server, per upstream | Burst of 32, replenished at 1 per second | The request is refused without querying the server. |
+| Authorizations for session selection and URL opens, per upstream | Shared burst of 32, replenished at 1 per second | A direct request is refused without querying the server. A queued action is removed. |
 | SSH agent forwarders | 32 per upstream | Further sessions wait; Prexy retries every 5 seconds. |
 | Local URL forwarders | One per port in an upstream's `local_forwards` list | Prexy restarts an exited forwarder after a delay that grows from 2 seconds to a minute. Opens that require that forward are refused until it is ready. |
 | Log lines a server can cause about dropped or refused messages | 60 at once, then 1 per 10 seconds | Lines are left out and counted. Separate limits of the same size apply to lines about allowed actions, about SSH agent forwarders starting and exiting, and about HTTP requests that Prexy refused or the server failed. |

@@ -181,6 +181,11 @@ A refused `rex open` prints Prexy's reason, such as
 queued open is removed. Prexy logs each allowed and refused open without
 the URL.
 
+Direct and queued opens share a per-upstream budget with `session.select`.
+The budget allows a burst of 32 and replenishes by one action per second.
+The budget applies to opens with or without session or block metadata.
+[Prexy limits](limits.md)
+
 A mistake in the policy, such as an unknown key or a malformed origin, is
 a configuration error, and Prexy doesn't start.
 

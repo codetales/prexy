@@ -86,8 +86,8 @@ The behaviours below still need a check with the real Rex.app.
   for the server to name its socket. The question carries on after the 2 seconds,
   so the next attempt finds the answer.
 - **The decision limit.** Whether ordinary use of `rex do session.select`
-  and `rex open` ever needs more than 32 authorizations that query the
-  upstream at once and one per second after.
+  and `rex open` ever exceeds the shared per-upstream burst of 32
+  authorizations and the refill of one per second.
 - **Allowed URL opens.** The Linux integration test observed the
   `client.url.open` arguments with a stand-in client and reached the
   upstream service through the forwarded port. Mac-side browser and file

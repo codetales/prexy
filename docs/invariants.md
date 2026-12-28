@@ -33,11 +33,12 @@ the relay, has to keep them. Each names where it lives. The
 7. **A server's time is bounded.** The requester has a shorter bound
    (`ownTimeout`) to list its sessions. Prexy never waits for a server to finish closing one of Prexy's
    own connections.
-8. **Decisions are rationed.** An upstream gets a budget of decisions that
-   ask its server (`decideBurst`, `decideEvery`). Prexy refuses requests past the budget
-   and drops queued actions past `maxQueuedActions` in one `client.action`
-   result. Each decision that needs a lookup queries the
-   server again.
+8. **Decisions are rationed.** Session selection and URL opens draw from the
+   same per-upstream budget (`decideBurst`, `decideEvery`). Direct and
+   queued opens spend one decision each, with or without session or block
+   metadata. Prexy refuses requests past the budget and drops queued
+   actions past `maxQueuedActions` in one `client.action` result. Each
+   decision that needs a lookup queries the server again.
 
 ## Reading and rebuilding
 

@@ -12,7 +12,59 @@ import (
 	"testing"
 
 	"github.com/codetales/prexy/internal/config"
+	"github.com/codetales/prexy/internal/openurl"
 )
+
+func TestOpenRateLimitOnWire(t *testing.T) {
+	a, up, inspector := newTestAuth(t, "session.select")
+	clock := newTestClock(a)
+	up.Open = &config.OpenPolicy{
+		HTTPS: config.WebPolicy{Allow: []config.WebSelector{{Origin: openurl.Origin{Host: "*"}}}},
+	}
+	connect := func(up *config.Upstream) *wire {
+		log := slog.New(slog.DiscardHandler)
+		w := newRelayWire(t, &relay{up: &upstream{cfg: up, auth: a, log: log}, log: log})
+		w.welcome()
+		return w
+	}
+	const url = "https://example.com/"
+	allowed := openCase{url: url, want: url}
+	limited := openCase{url: url, code: codeRefused}
+	w := connect(up)
+	// Each pair spends two decisions on the same upstream, one direct and
+	// one queued. Neither supplies metadata or needs to query the server.
+	for i := range decideBurst / 2 {
+		checkOpenOnWire(t, w, i+1, allowed)
+	}
+	w = connect(up)
+	checkOpenOnWire(t, w, 1, limited)
+	if v := a.Decide(context.Background(), up, selectSession(sessA)); v.Code != codeRefused {
+		t.Fatalf("session.select after the burst: %+v, want refused", v)
+	}
+	if got := inspector.listings(up.Name); got != 0 {
+		t.Fatalf("the server was queried %d times, want 0", got)
+	}
+	if !strings.Contains(w.logs.String(), "asked for too many actions") {
+		t.Fatalf("missing rate limit reason in logs:\n%s", w.logs)
+	}
+
+	other := connect(&config.Upstream{Name: "b", Open: up.Open})
+	checkOpenOnWire(t, other, 1, allowed)
+
+	a.mu.Lock()
+	clock.advance(decideEvery)
+	a.mu.Unlock()
+	withSession := ActionRequest{
+		Action: "client.url.open", Args: json.RawMessage(`{"url":"https://example.com/"}`), SessionID: sessA,
+	}
+	if v := a.Decide(context.Background(), up, withSession); !v.Allowed() {
+		t.Fatalf("open with session metadata after one refill: %+v, want allowed", v)
+	}
+	checkOpenOnWire(t, w, 2, limited)
+	if got := inspector.listings(up.Name); got != 1 {
+		t.Errorf("the server was queried %d times after the refill, want 1", got)
+	}
+}
 
 func TestOpenPolicyOnWire(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")

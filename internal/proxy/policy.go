@@ -107,36 +107,31 @@ type Authorizer struct {
 	now func() time.Time // time.Now, except in tests
 
 	mu    sync.Mutex
-	spent map[string]*lookups // by upstream name
+	spent map[string]*decisionBudget // by upstream name
 }
 
-// Each decision that gets as far as asking the requester opens connections
-// to it, which for an upstream reached through a command is a process each.
-// The requester decides how many decisions there are, so they are limited
-// for each requester: decideBurst at once, which covers what a person or a
-// script asks for, then one every decideEvery. A request past that is
-// refused without a query. Nothing is cached to save queries: every decision
-// that is made asks the requester anew.
+// The same per-upstream budget bounds queries to the requester and URL
+// opens sent to the client. An open that needs a query uses one decision.
 const (
 	decideBurst = 32
 	decideEvery = time.Second
 )
 
-// lookups is the token bucket of one upstream's decisions.
-type lookups struct {
+// decisionBudget is the token bucket of one upstream's decisions.
+type decisionBudget struct {
 	spent int       // decisions made and not yet earned back
 	last  time.Time // when spent was last brought up to date
 }
 
-// mayAsk takes one of the requester's decisions, and reports false if it
+// takeDecision takes one of the requester's decisions, and reports false if it
 // has none left.
-func (a *Authorizer) mayAsk(requester string) bool {
-	now := a.now()
+func (a *Authorizer) takeDecision(requester string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	now := a.now()
 	l := a.spent[requester]
 	if l == nil {
-		l = &lookups{last: now}
+		l = &decisionBudget{last: now}
 		a.spent[requester] = l
 	}
 	if earned := int(now.Sub(l.last) / decideEvery); earned >= l.spent {
@@ -151,12 +146,16 @@ func (a *Authorizer) mayAsk(requester string) bool {
 	return true
 }
 
+func decisionLimit(upstream string) Verdict {
+	return deny(codeRefused, "Prexy: upstream %q asked for too many actions in a short time. Try again in a moment; nothing was done.", upstream)
+}
+
 // NewAuthorizer builds an Authorizer that reads the upstreams through inspect.
 func NewAuthorizer(inspect Inspector) *Authorizer {
 	return &Authorizer{
 		inspect:       inspect,
 		decideTimeout: decideTimeout, ownTimeout: ownTimeout,
-		now: time.Now, spent: map[string]*lookups{},
+		now: time.Now, spent: map[string]*decisionBudget{},
 	}
 }
 
@@ -292,7 +291,8 @@ func checkSessionSelect(ctx context.Context, a *Authorizer, up *config.Upstream,
 
 // scopeSession checks that sessionID (and windowID and the envelope, if set)
 // belong to upstream up, as it reports them now. It allows without
-// arguments, which are the caller's to set.
+// arguments, which are the caller's to set. It spends one decision before
+// querying the upstream.
 //
 // The session must be in the list upstream up gives now, within ownTimeout.
 // That list is the upstream's own word: an upstream that lists the ID of
@@ -306,8 +306,8 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 	if req.BlockID != "" && req.SessionID == "" {
 		return deny(codeBadRequest, "Prexy: the request names a block without its session; nothing was done.")
 	}
-	if !a.mayAsk(up.Name) {
-		return deny(codeRefused, "Prexy: upstream %q asked for too many actions in a short time. Try again in a moment; nothing was done.", up.Name)
+	if !a.takeDecision(up.Name) {
+		return decisionLimit(up.Name)
 	}
 	octx, cancel := context.WithTimeout(ctx, a.ownTimeout)
 	own, err := a.listSessions(octx, up.Name)

@@ -42,6 +42,8 @@ func checkOpen(ctx context.Context, a *Authorizer, up *config.Upstream, req Acti
 		if scope := a.scopeSession(ctx, up, req, "", ""); !scope.Allowed() {
 			return scope
 		}
+	} else if !a.takeDecision(up.Name) {
+		return decisionLimit(up.Name)
 	}
 
 	deliver := u.String()
