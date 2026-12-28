@@ -89,17 +89,20 @@ type agentSupervisor struct {
 	procLog logLimiter
 }
 
+func rexEndpoint(network, addr string) string {
+	if network == "unix" {
+		return "unix://" + addr
+	}
+	return "http://" + addr
+}
+
 func newAgentSupervisor(u *upstream, network, addr string) (*agentSupervisor, error) {
 	bin, err := exec.LookPath("rex")
 	if err != nil {
 		return nil, err
 	}
-	ep := "unix://" + addr
-	if network == "tcp" {
-		ep = "http://" + addr
-	}
 	s := &agentSupervisor{
-		up: u, rexBin: bin, endpoint: ep, socket: config.ExpandHome(u.cfg.SSHAgentSocket),
+		up: u, rexBin: bin, endpoint: rexEndpoint(network, addr), socket: config.ExpandHome(u.cfg.SSHAgentSocket),
 		log:    u.log.With("upstream", u.cfg.Name),
 		slots:  make(chan struct{}, maxAgentForwardersPerHost),
 		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: agentRetryWaiting, setup: agentWatchSetup,

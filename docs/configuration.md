@@ -22,7 +22,8 @@ permissions = ["session.select"]
 | `listen` | Where Rex.app connects. See [Listeners](#listeners). |
 | `ssh`, `sbx`, `docker`, `command`, `endpoint` | How Prexy reaches the Rex server. Choose one. See [Upstreams](#upstreams). |
 | `socket` | Optional remote Unix socket path for `ssh`, `sbx`, or `docker`. Prexy discovers it by default. |
-| `permissions` | Optional list containing `"session.select"`, `"ssh-agent"`, or both. An empty or omitted list grants neither. See [Permissions](../README.md#permissions). |
+| `permissions` | Optional list of existing grants or table with `"session.select"`, `"ssh-agent"` and an `open` policy. Omission grants nothing. See [Permissions](../README.md#permissions). |
+| `local_forwards` | Optional list of upstream loopback ports to forward to local loopback ports while Prexy runs. See [Rex open permissions](open-permissions.md#localhost). |
 | `ssh_agent_socket` | Optional local agent socket for the `ssh-agent` permission. Defaults to Prexy's `SSH_AUTH_SOCK`. See [SSH agent forwarding](#ssh-agent-forwarding). |
 
 Prexy rejects unknown keys. If you used an older configuration with
@@ -237,4 +238,5 @@ and has to reconnect when Prexy comes back.
 | It works in the foreground but fails as a service | Check the `PATH` saved by `prexy setup` and any shell-only settings your transport or agent uses. Rerun setup if the executable, config path, or `PATH` changed. |
 | `no common API revision` | Run `rex version` on the server and check Rex.app's version. Both must support API revision 31 for this Prexy version. |
 | The host connects but `session.select` fails | Verify the permission and the global Remote Control switch. Use the full session ID from `rex ls --short=false` on the requesting server. Check the refusal reason in the log. If Prexy can't list the sessions within two seconds, check how long the upstream takes to connect. |
+| A localhost `rex open` is refused | Check that the remote port is listed under the requested scheme in `permissions.open.localhost` and in the same upstream's `local_forwards`. Look for `local forward ready` for that port. If the forwarder exits, check that the service can find `rex` and the upstream has a default Rex session. See [Localhost](open-permissions.md#localhost). |
 | TCP listener returns 403 | Check the log's `refused a request` reason. Use a Unix socket if Rex.app sends browser headers on TCP. |

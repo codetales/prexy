@@ -84,8 +84,9 @@ if a host fails to connect or an action is refused.
 | --- | --- |
 | `session.select` | Lets the server ask Rex.app to switch to a session the server lists as its own. See [what Prexy checks](docs/how-it-works.md#what-sessionselect-requires). |
 | `ssh-agent` | Forwards your SSH agent into the server's sessions while Prexy runs. The server can request signatures from your agent. See [requirements and exposure](docs/configuration.md#ssh-agent-forwarding). |
+| `open` | Controls which web, localhost and file URLs the server can ask Rex.app to open. Configure it in the permissions table. See [Rex open permissions](docs/open-permissions.md). |
 
-Omit `permissions` or set it to `[]` to disable both grants. To try
+Omit `permissions` or set it to `[]` to disable all grants. To try
 `session.select`, open two sessions on the proxied host. In a terminal
 there, use `rex client ls --short=false` for Rex.app's client ID and
 `rex ls --short=false` for the other session's ID. Replace the
@@ -99,6 +100,7 @@ rex -C 'APP_CLIENT_ID' do session.select session_id='OTHER_SESSION_ID'
 
 - [Configuration and running](docs/configuration.md) covers the file,
   upstreams, service commands, and troubleshooting.
+- [Rex open permissions](docs/open-permissions.md) covers URL rules and local forwards.
 - [How Prexy works](docs/how-it-works.md) describes what it checks, relays,
   and refuses.
 - [Security model](docs/security.md) covers the threat model, known gaps,

@@ -229,3 +229,29 @@ reacts, not whether Prexy does its part, which the automated tests cover.
     way a failed listener does, as far as launchd can tell: without a
     successful exit. `prexy status` says `running` again within about 10
     seconds.
+
+## Rex open permissions
+
+Run these checks with Prexy and Rex.app on the same Mac and a disposable
+upstream. Enable Remote Control and set the upstream's open permissions
+using the [example configuration](open-permissions.md#example-configuration).
+
+42. **Web opens.** Run `rex open 'https://github.com/login/device?test=keep#check'`
+    on the upstream. Confirm that Rex.app hands the URL, including the
+    query and fragment, to the browser. Try a different GitHub path and
+    check for a Prexy refusal. Check that neither suffix appears in
+    Prexy's action logs.
+43. **Forwarded opens.** Run a test HTTP server on port 5173 on the
+    upstream's loopback. With `local_forwards = [5173]` and
+    `localhost = { http = [5173] }`, wait for `local forward ready` in
+    Prexy's log. Run
+    `rex open 'http://localhost:5173/dashboard?test=keep#check'` on the
+    upstream and confirm the browser requests the test server through
+    the Mac-side address in the log. Repeat with `local_forwards` removed
+    and Prexy restarted. Expect a refusal and no browser tab.
+44. **File and queued opens.** With `file = true`, use `rex open` on a
+    disposable file on the upstream and confirm Rex.app opens it.
+    Repeat with `file = false` and expect a refusal. Use step 8 to
+    queue an allowed URL and a refused URL. If Rex.app invokes the
+    upstream action, check that only the allowed URL opens. Record
+    whether Rex.app invoked the action.

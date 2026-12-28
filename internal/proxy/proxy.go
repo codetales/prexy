@@ -212,24 +212,25 @@ func (p *Proxy) serve(ctx context.Context, listeners []net.Listener) error {
 		servers = append(servers, s)
 		go func() { errc <- fmt.Errorf("upstream %q: %w", u.cfg.Name, s.Serve(listeners[i])) }()
 	}
-	// SSH agent forwarders connect through the listeners, so start them now
-	// and stop them before the listeners close.
-	agentCtx, stopAgents := context.WithCancel(context.Background())
-	var agents sync.WaitGroup
-	for _, u := range p.ups {
+	// Local forwarders connect through these listeners. Stop them before
+	// closing the listeners so they can clean up their tunnels.
+	forwardCtx, stopForwarders := context.WithCancel(context.Background())
+	var forwarders sync.WaitGroup
+	for i, u := range p.ups {
+		network, addr := listeners[i].Addr().Network(), listeners[i].Addr().String()
+		u.startLocalForwards(forwardCtx, &forwarders, rexEndpoint(network, addr))
 		if !u.cfg.Allows("ssh-agent") {
 			continue
 		}
-		network, addr, _ := config.ParseListen(u.cfg.Listen)
 		sup, err := newAgentSupervisor(u, network, addr)
 		if err != nil {
 			p.log.Error("SSH agent forwarding needs the rex CLI on PATH", "upstream", u.cfg.Name, "err", err)
 			continue
 		}
-		agents.Add(1)
+		forwarders.Add(1)
 		go func() {
-			defer agents.Done()
-			sup.run(agentCtx)
+			defer forwarders.Done()
+			sup.run(forwardCtx)
 		}()
 	}
 	// A listener that stops accepting while Prexy runs has failed: its
@@ -242,8 +243,8 @@ func (p *Proxy) serve(ctx context.Context, listeners []net.Listener) error {
 		failed = fmt.Errorf("listener failed: %w", err)
 		p.log.Error("a listener failed; stopping", "err", err)
 	}
-	stopAgents()
-	agents.Wait()
+	stopForwarders()
+	forwarders.Wait()
 	// Control and data connections are dropped, not closed with a close
 	// frame, on both sides: the upstream then keeps the client's state for a
 	// reconnect, and the client sees a lost connection, as it does when Prexy

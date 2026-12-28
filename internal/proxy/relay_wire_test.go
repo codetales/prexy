@@ -74,8 +74,12 @@ type wire struct {
 
 func newWire(t *testing.T) *wire {
 	t.Helper()
+	return newRelayWire(t, testRelay(t))
+}
+
+func newRelayWire(t *testing.T, r *relay) *wire {
+	t.Helper()
 	w := &wire{t: t, logs: &syncBuffer{}, done: make(chan struct{})}
-	r := testRelay(t)
 	r.log = slog.New(slog.NewTextHandler(w.logs, nil))
 	w.relay = r
 	w.client, r.client = wsPair(t)
@@ -141,13 +145,18 @@ const testWelcome = `{"type":"welcome","protocol":"rex.control.v1","limits":{"ma
 func welcomed(t *testing.T) *wire {
 	t.Helper()
 	w := newWire(t)
+	w.welcome()
+	return w
+}
+
+func (w *wire) welcome() {
+	w.t.Helper()
 	w.send(w.client, `{"type":"hello","api_revision":31}`)
 	w.recv(w.server)
 	w.send(w.server, testWelcome)
 	if got := w.recv(w.client); got != testWelcome {
-		t.Fatalf("welcome = %s", got)
+		w.t.Fatalf("welcome = %s", got)
 	}
-	return w
 }
 
 // Nothing reaches the client before a valid welcome for the pinned revision,

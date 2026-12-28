@@ -58,8 +58,12 @@ type Upstream struct {
 	// such as /run/user/1000/rex/server.sock. Empty means Prexy asks the
 	// `rex` there for it.
 	Socket string `toml:"socket"`
-	// Permissions lists what the upstream may do. Empty denies all.
-	Permissions []string `toml:"permissions"`
+	// Permissions holds the boolean grants after decoding either form.
+	Permissions []string `toml:"-"`
+	// Open controls the URLs this upstream may ask Rex.app to open.
+	Open *OpenPolicy `toml:"-"`
+	// LocalForwards are remote loopback ports to forward on this computer.
+	LocalForwards []uint16 `toml:"local_forwards"`
 	// SSHAgentSocket is the agent to forward with the ssh-agent permission,
 	// such as 1Password's socket. Empty means Prexy's own SSH_AUTH_SOCK.
 	SSHAgentSocket string `toml:"ssh_agent_socket"`
@@ -141,13 +145,33 @@ func DefaultPath() string {
 
 // Load reads and validates the file at path.
 func Load(path string) (*Config, error) {
-	var c Config
-	md, err := toml.DecodeFile(path, &c)
+	var file struct {
+		Upstreams []struct {
+			Upstream
+			Permissions permissionInput `toml:"permissions"`
+		} `toml:"upstream"`
+	}
+	md, err := toml.DecodeFile(path, &file)
 	if err != nil {
 		return nil, err
 	}
-	if undec := md.Undecoded(); len(undec) > 0 {
-		return nil, fmt.Errorf("unknown config keys: %v", undec)
+	var unknown []toml.Key
+	for _, key := range md.Undecoded() {
+		// The custom permission decoder checks this subtree, including
+		// inline array entries that TOML still reports as undecoded.
+		if len(key) > 2 && strings.EqualFold(key[0], "upstream") && strings.EqualFold(key[1], "permissions") {
+			continue
+		}
+		unknown = append(unknown, key)
+	}
+	if len(unknown) > 0 {
+		return nil, fmt.Errorf("unknown config keys: %v", unknown)
+	}
+	c := Config{Upstreams: make([]Upstream, 0, len(file.Upstreams))}
+	for _, u := range file.Upstreams {
+		u.Upstream.Permissions = u.Permissions.grants
+		u.Open = u.Permissions.open
+		c.Upstreams = append(c.Upstreams, u.Upstream)
 	}
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -193,6 +217,13 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("%s: ssh_agent_socket must be an absolute path or start with ~/", where)
 			}
 		}
+		ports := map[uint16]bool{}
+		for _, port := range u.LocalForwards {
+			if port == 0 || ports[port] {
+				return fmt.Errorf("%s: local_forwards needs distinct ports from 1 to 65535", where)
+			}
+			ports[port] = true
+		}
 		seen := map[string]bool{}
 		for _, p := range u.Permissions {
 			if !KnownPermissions[p] {
@@ -209,6 +240,9 @@ func (c *Config) Validate() error {
 
 // Allows reports whether the upstream has the given permission.
 func (u *Upstream) Allows(perm string) bool {
+	if perm == "open" {
+		return u.Open != nil
+	}
 	for _, p := range u.Permissions {
 		if p == perm {
 			return true

@@ -17,7 +17,7 @@ These limits are fixed in Prexy. Rex also has its own limits.
 | Client requests waiting for the server's response, per connection | 1024 | Prexy answers further requests itself with `conflict`, status 409. |
 | Prexy's own `client.reply` requests waiting for a response, per connection | 256 | The oldest is forgotten; its response is dropped. |
 | Separate runs of dropped events remembered, per connection | 1024 | The older half is forgotten. The `seq` of a response that old may then be too low, never too high. |
-| IDs in one answer to Prexy's own queries (sessions, windows, blocks) | 1024 | The answer is refused whole, and with it the `session.select` that needed it. |
+| IDs in one answer to Prexy's own queries (sessions, windows, blocks) | 1024 | The answer and the action that needed it are refused. |
 | Time for the requesting host to list its sessions | 2 seconds | The request is refused. |
 | Time for one authorization, queries included | 5 seconds | The request is refused. |
 | Authorizations that ask the requesting host, per host | Burst of 32, replenished at 1 per second | The request is refused without querying the host. |
@@ -26,7 +26,8 @@ These limits are fixed in Prexy. Rex also has its own limits.
 | SSH agent forwarders | 32 per host | Further sessions wait; Prexy retries every 5 seconds. |
 | Time for the SSH agent session watch to connect and read the session list | 20 seconds | Prexy tries again after a delay that grows from 2 seconds to a minute. |
 | Sessions waiting for a forwarder, per host | 32 | The rest get no agent until Prexy next reads the host's session list. |
-| Forwarder process starts, per host | 32 at once, then 1 per second | Starts wait their turn. |
+| SSH agent forwarder process starts, per host | 32 at once, then 1 per second | Starts wait their turn. |
+| Local URL forwarders | One per port in an upstream's `local_forwards` list | Prexy restarts an exited forwarder after a delay that grows from 2 seconds to a minute. Opens that require that forward are refused until it is ready. |
 | SSH agent tunnels remembered per host | 256, and 4 clients per tunnel | The oldest is forgotten and its connection requests are dropped until its forwarder creates a new tunnel. |
 | Other blocks created through Prexy and remembered as not agent tunnels, per host | 1024 | The oldest is forgotten. |
 | Blocks a connection claimed with `session.own_block`, remembered per connection | 64 | The oldest is forgotten; a tunnel among them can no longer be taken over on that connection. |

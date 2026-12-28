@@ -37,8 +37,10 @@ is granted says nothing about another.
 [Security](security.md#handled-by-prexy) lists every mechanism Prexy
 handles, with the risk behind each.
 
-Running `rex open FILE` on the server requests a client action and is
-refused. You can still start downloads and uploads from Rex.app.
+Running `rex open` on the server requests `client.url.open`. Prexy
+checks the URL against the upstream's `permissions.open` policy.
+Rex.app also lets you start downloads and uploads directly.
+[Rex open permissions](open-permissions.md)
 
 ## How messages are read
 

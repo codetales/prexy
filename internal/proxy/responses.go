@@ -18,7 +18,7 @@ func (r *relay) response(ctx context.Context, m *serverMessage) []byte {
 	upID := m.ID
 	if r.replies.take(upID) {
 		if m.failed() {
-			r.warn("upstream rejected Prexy's reply", "error", truncate(string(m.Error), 256))
+			r.warn("upstream rejected Prexy's reply")
 		}
 		return nil
 	}
@@ -78,8 +78,8 @@ type actionResult struct {
 }
 
 // maxQueuedActions bounds the client actions Prexy checks in one
-// client.action result. Each check of a permitted action asks every
-// upstream, and one result can hold tens of thousands of entries. Rex.app
+// client.action result. Some checks need upstream queries, and one
+// result can hold tens of thousands of entries. Rex.app
 // queues one or two. Entries past the limit are removed, never allowed.
 const maxQueuedActions = 16
 

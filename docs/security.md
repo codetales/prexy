@@ -50,7 +50,7 @@ seen in the app from what the automated tests cover.
 
 | Mechanism | Risk | Prexy |
 | --- | --- | --- |
-| `client_perform_requested`, from `client.perform`, `rex do` or `rex open` | Any process on the server can have Rex.app run any of its ~230 actions with any arguments, including settings and opening URLs or files. The envelope `session_id`/`block_id` is not checked by the server. | Default deny per host. `session.select` is allowed only when permitted, with exact arguments, and only for the requesting server's own sessions, windows and blocks. The client gets the request rebuilt from the checked values. |
+| `client_perform_requested`, from `client.perform`, `rex do` or `rex open` | Any process on the server can have Rex.app run any of its ~230 actions with any arguments, including settings and opening URLs or files. The envelope `session_id`/`block_id` is not checked by the server. | Default deny per host. `session.select` is scoped to the requesting server's sessions, windows and blocks. `client.url.open` requires a matching [open policy](open-permissions.md), and literal loopback URLs also require a local forward for the requesting upstream. The client gets the request rebuilt from the checked values. |
 | `client_actions` in a `client.action` result (`rex.client.queue`) | A key bound to a server Lua action returns arbitrary client actions to run. | Filtered with the same policy. The result is rebuilt with only the allowed entries. Only the first 16 are checked; the rest are removed. |
 | `client_call_requested` | A Lua action makes your client call any method on another server you're connected to. | Refused. `servers`/`server` are stripped from `client.action`, so the server never learns of other servers. |
 | Tunnel `connection_requested` | Makes your client open local connections, for reverse forwards and ssh-agent forwarding. Block ownership can be steered to your client. | Dropped, except on hosts with `"ssh-agent"`, for SSH agent tunnels the requesting client created through Prexy or took over, addressed to that client. Taking over needs the client's own `session.own_block` for that tunnel, not only the server's `block_owner_changed`. A block created through Prexy as something else is never an agent tunnel, whatever ID the server answers with. Reverse forwards stay blocked. |
@@ -76,8 +76,8 @@ change to the relay, has to keep them. Each names where it lives.
 
 1. **Default deny.** An action that is not in the `actions` table in
    `internal/proxy/policy.go` is never performed for any host. An action in
-   the table is performed only for a host whose `permissions` name it.
-   Unknown permission names in the configuration are an error, not ignored.
+   the table is performed only for a host with the corresponding grant in
+   `permissions`. Unknown permission names in the configuration are an error.
 2. **The zero `Verdict` denies.** Only `allow` makes a verdict that permits.
    A check that returns neither an allowance nor a reason is turned into an
    `internal` refusal by `Decide`.
@@ -174,7 +174,8 @@ change to the relay, has to keep them. Each names where it lives.
     separate budgets for refusals and for allowed actions, and a count of
     the lines left out. Every log line whose frequency a host decides goes
     through a limiter (`warn` and `note` in `relay.go`), or carries a
-    comment that says what bounds it.
+    comment that says what bounds it. URL policy decisions log the action
+    and outcome without recording the URL argument.
 21. **A change to what Prexy lets through needs a test that shows the
     refusal**, for the direct and the queued path, with a repeated key and a
     case variant. Add seeds to the fuzz targets in
@@ -310,9 +311,10 @@ app's version and settings. See the [Rex.app observations](#observed-with-rexapp
   did not create the tunnel. Hosts without `ssh-agent` can't do this.
   Blocks created by other means than `session.new_block`, or more than 1024
   blocks ago, are not known to Prexy as "not an agent tunnel".
-- **A host can make Prexy query it.** Each decision on a permitted
-  action connects to the host that asked. A host with `session.select` can
-  trigger a burst of 32 decisions and one additional decision per second.
+- **A host can make Prexy query it.** Permitted `session.select`
+  requests use upstream lookups, as do otherwise allowed
+  `client.url.open` requests with session or block metadata. The budget
+  per host starts at 32 decisions that use lookups and replenishes by one per second.
   Each decision can start a few processes for an `ssh`, `sbx`, `docker`
   or `command` upstream. A host that stalls can also hold each of its own
   decisions for up to 5 seconds.
@@ -394,7 +396,13 @@ Rex.app.
   the host to name its socket. The question carries on after the 2 seconds,
   so the next attempt finds the answer.
 - **The decision limit.** Whether ordinary use of `rex do session.select`
-  ever needs more than 32 decisions at once and one per second after.
+  and `rex open` ever needs more than 32 authorizations that query the
+  upstream at once and one per second after.
+- **Allowed URL opens.** The Linux integration test observed the
+  `client.url.open` arguments with a stand-in client and reached the
+  upstream service through the forwarded port. Mac-side browser and file
+  handling still need verification with Rex.app.
+  [Manual checklist](manual-checklist.md#rex-open-permissions)
 - **HTTP paths and types.** Whether Rex.app needs `/llms.txt` or
   `/llms.html`, and whether it minds the content types Prexy sets.
 - **Rebuilt messages.** How Rex.app takes a welcome and envelopes without

@@ -45,6 +45,7 @@ what it does.
 | `internal/proxy/seq.go` | The assumptions in the file comment: events are numbered upwards on each connection, a response carries the `seq` of the last event queued, and resuming uses a token, not a `seq`. |
 | `internal/proxy/inspect.go`, `internal/proxy/agent.go` | The result shapes of Prexy's own queries and the `session_created`/`session_destroyed` events the SSH agent watcher follows. |
 | `internal/proxy/policy.go` | The refusal codes, `checkID`, and the arguments of every action in the `actions` table. |
+| `internal/proxy/open.go`, `internal/proxy/open_forward.go` | How Rex.app interprets `client.url.open` arguments and how the local `rex forward open --url-only` process reports its bound port. |
 | `internal/proxy/proxy.go` | `passTypes`: the HTTP paths served and their content types. |
 | `internal/rex/dial.go` | `ControlSubprotocol` and `MaxMessageBytes`. |
 

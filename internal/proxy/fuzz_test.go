@@ -334,6 +334,14 @@ func seedEvents(f *testing.F) []string {
 		json.Unmarshal([]byte(performEvent31(1, args)), &msg)
 		seeds = append(seeds, string(msg.Payload))
 	}
+	for _, args := range []string{
+		`{"url":"https://github.com/login/device?code=test"}`,
+		`{"url":"http://2130706433:5173/"}`,
+		`{"url":"https://one.example","url":"https://two.example"}`,
+		`{"Url":"https://one.example"}`,
+	} {
+		seeds = append(seeds, `{"type":"client_perform_requested","payload":{"call_id":"open","action":"client.url.open","args":`+args+`}}`)
+	}
 	// Requests for a few of Rex.app's own actions, from its registry.
 	b, err := os.ReadFile("testdata/rev31/rexapp_actions.json")
 	if err != nil {
@@ -364,6 +372,8 @@ func seedActionResults() []string {
 			`{"action":"session.select","args":{"session_id":"` + sessA + `"},"Args":{"session_id":"` + sessB + `"}},` +
 			sel(sessA2) + `]}`,
 		`{"result":true}`, `{"client_actions":[]}`, `[` + sel(sessA) + `]`,
+		`{"client_actions":[{"action":"client.url.open","args":{"url":"https://one.example","url":"https://two.example"}}]}`,
+		`{"client_actions":[{"action":"client.url.open","args":{"Url":"https://one.example"}}]}`,
 		`{"client_actions":{"action":"client.url.open"}}`,
 		`{"Client_Actions":[{"action":"client.url.open"}]}`,
 		`{"client_actions":[],"CLIENT_ACTIONS":[{"action":"client.url.open"}]}`,

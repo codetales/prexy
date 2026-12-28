@@ -82,7 +82,8 @@ type actionSpec struct {
 // actions is the permission table. An action not listed here is never
 // performed for an upstream. A new permission is a new entry here.
 var actions = map[string]actionSpec{
-	"session.select": {permission: "session.select", check: checkSessionSelect},
+	"session.select":  {permission: "session.select", check: checkSessionSelect},
+	"client.url.open": {permission: "open", check: checkOpen},
 }
 
 // The time one decision may take. A decision that is not made within the
@@ -97,7 +98,8 @@ const (
 
 // Authorizer decides whether an upstream may have the native client perform an action.
 type Authorizer struct {
-	inspect Inspector
+	inspect  Inspector
+	forwards sync.Map // forwardKey -> liveForward, supplied by local forwarders
 	// decideTimeout and ownTimeout are the constants of the same names,
 	// except in tests.
 	decideTimeout, ownTimeout time.Duration
