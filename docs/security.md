@@ -55,6 +55,25 @@ Protocol facts come from the server's `/llms.txt` (Rex 1.0.1, API revision
 
 ## Handled by Prexy
 
+In short:
+
+- **Requests to act on your Mac** are refused unless the upstream has
+  the permission, whether a server sends them directly or queues them
+  behind a key binding. Allowed requests are rebuilt from the values
+  Prexy checked.
+- **Routes around Prexy** are closed: calls to other servers, reverse
+  forwards, redirects, and a welcome that points Rex.app at another port.
+- **Anything Prexy doesn't recognize** is dropped. That goes for unknown
+  message and event types, answers nobody asked for, and JSON or URLs
+  that Prexy and Rex.app could read differently.
+- **A server can't tie Prexy up.** Decisions have time limits, and what
+  Prexy stores, logs and runs for a server is bounded.
+- **The listener is yours alone** on a Unix socket. On TCP, Prexy rejects
+  requests that come from web pages.
+
+The table has every mechanism, for readers who audit Prexy or know the
+Rex protocol.
+
 | Mechanism | Risk | Prexy |
 | --- | --- | --- |
 | `client_perform_requested`, from `client.perform`, `rex do` or `rex open` | Any process on the server can have Rex.app run any of its ~230 actions with any arguments, including settings and opening URLs or files. The envelope `session_id`/`block_id` is not checked by the server. | Default deny per upstream. `session.select` is scoped to the requesting server's sessions, windows and blocks. `client.url.open` requires a matching [open policy](open-permissions.md), and a localhost URL also requires a local forward for the requesting upstream. The client gets the request rebuilt from the checked values. |

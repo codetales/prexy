@@ -18,7 +18,8 @@ Through Prexy:
   Rex.app makes itself pass through.
 - **A server can ask for three things, each only if you grant it:**
   switching Rex.app to one of its sessions, using your SSH agent, and
-  opening URLs that match rules you write. See [Permissions](#permissions).
+  opening URLs that match rules you write. See
+  [Permissions](docs/configuration.md#permissions).
 - **Everything else a server asks of your Mac is refused.** That covers
   every other client action that `rex do` can request, such as changing
   settings or adding hosts, any `rex open` you haven't allowed, and
@@ -47,10 +48,9 @@ gh attestation verify prexy_1.2.3_darwin_arm64.tar.gz --repo codetales/prexy
 If you have Go 1.27.5 or later, you can install from source with
 `go install github.com/codetales/prexy/cmd/prexy@latest`.
 
-Release builds exist for macOS and Linux on arm64 and amd64. macOS with
-Rex.app is the focus for now, and what this guide covers. The Linux
-builds are for Rex clients on other platforms as they ship. There,
-[run Prexy in the foreground or under your service manager](docs/configuration.md#in-the-foreground-and-on-linux).
+Release builds exist for macOS and Linux on arm64 and amd64. This guide
+covers macOS with Rex.app. For Linux, see
+[In the foreground and on Linux](docs/configuration.md#in-the-foreground-and-on-linux).
 
 Rex.app and the Rex server must both support Rex API revision 31.
 `rex version` prints the revisions a build supports.
@@ -133,20 +133,6 @@ After a configuration change, run `prexy reload`. After an upgrade, run
 `prexy start`. `prexy status` shows the service state and log path. See
 [Troubleshooting](docs/configuration.md#troubleshooting) if a server
 fails to connect or an action is refused.
-
-## Permissions
-
-An upstream without `permissions` is granted nothing. These three are
-the only permissions.
-
-| Permission | Grants |
-| --- | --- |
-| `session.select` | The server can ask Rex.app to switch to a session the server lists as its own. |
-| `ssh-agent` | Prexy forwards your SSH agent into the server's sessions while it runs. The server can have your agent sign, as with `ssh -A`. |
-| `open` | `rex open` on the server can open the web, localhost and file URLs that your rules allow. |
-
-[Permissions](docs/configuration.md#permissions) shows how to write each
-one and what it exposes.
 
 ## Documentation
 

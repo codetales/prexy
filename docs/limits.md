@@ -48,9 +48,9 @@ upstreams.
   has an invalid or repeated ID, or lists more than 1024 sessions changes
   nothing. Prexy drops that connection and reads the list again after a
   delay that grows from 2 seconds to a minute.
-- A tunnel that Prexy can't record fails the request that created it, so a
-  client never takes a tunnel for created that Prexy won't serve. The same
-  goes for an answer that gives a new agent tunnel the ID of a block created
-  as something else, or the other way round.
+- When Prexy can't record a new tunnel, it fails the request that created
+  it. A client is never told that a tunnel exists when Prexy won't serve
+  it. The same goes for an answer that gives a new agent tunnel the ID of
+  a block created as something else, or the other way round.
 - A decision that runs out of time, or that the upstream has no decisions left
   for, is a refusal like any other. Neither is ever an allow.

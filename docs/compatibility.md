@@ -25,10 +25,10 @@ exercises launchd or Homebrew.
 
 These results come from a live session with Rex.app behind a Prexy build
 from before the first release, with Remote Control on. The upstream was an
-sbx sandbox reached through a `command` upstream that ran `sbx exec`; the
-`sbx` upstream type did not exist yet. That build did not yet rebuild messages strictly, verify
-the welcome, or have the `open` permission. Nothing below has been
-repeated with a released build.
+sbx sandbox reached through a `command` upstream that ran `sbx exec`, not
+through the `sbx` upstream type. That build did not rebuild messages
+strictly, verify the welcome, or have the `open` permission. Nothing
+below has been repeated with a released build.
 
 - **Direct requests:**
   - `client.url.open`, `rex open`, `client.tab.new` and
@@ -69,9 +69,8 @@ The behaviours below still need a check with the real Rex.app.
   only: `ssh` against a local SSH server, `docker` against a local
   container, and `sbx` against a stand-in that takes
   `sbx exec NAME COMMAND…`. Not tried: the `sbx` upstream type with the
-  real `sbx`, macOS, launchd's
-  environment, and Rex.app's many connections at once over one shared SSH
-  connection.
+  real `sbx`, macOS, launchd's environment, and Rex.app's many connections
+  at once over one shared SSH connection.
 - **Browser headers.** Whether Rex.app sends `Origin` or a `Sec-Fetch-*`
   header. If it does, a TCP listener answers it with 403 and logs
   `refused a request` with the header's name. Unix-socket listeners are
@@ -83,10 +82,9 @@ The behaviours below still need a check with the real Rex.app.
 - **Time limits against real servers.** Whether 2 seconds is enough for a
   server behind a slow command, such as `ssh` without connection sharing,
   to list its sessions. If not, `session.select` is refused with `internal`
-  for that upstream.
-  For an `ssh`, `sbx` or `docker` upstream, the first connection also waits
-  for the server to name its socket. The question carries on after the 2 seconds,
-  so the next attempt finds the answer.
+  for that upstream. For an `ssh`, `sbx` or `docker` upstream, the first
+  connection also waits for the server to name its socket. The question
+  carries on after the 2 seconds, so the next attempt finds the answer.
 - **The decision limit.** Whether ordinary use of `rex do session.select`
   and `rex open` ever exceeds the shared per-upstream burst of 32
   authorizations and the refill of one per second.

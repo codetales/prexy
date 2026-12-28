@@ -26,7 +26,8 @@ Before you open a pull request, run `mise run lint` and `mise run test`.
 
 ## Changing what Prexy lets through
 
-- Read the [authorization invariants](docs/invariants.md) first. A new permission, or a change to the relay, has to keep them.
+- Read the [authorization invariants](docs/invariants.md) first. A new
+  permission, or a change to the relay, has to keep them.
 - A change to what Prexy lets through needs a test that shows the refusal.
 - A check makes its lookups with the context `Decide` gives it. A decision
   that runs out of time is a refusal, and so is reaching any other limit.

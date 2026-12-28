@@ -27,12 +27,12 @@ the relay, has to keep them. Each names where it lives. The
    connection.
 6. **A decision that ran out of time is a refusal.** `Decide` bounds every
    decision (`decideTimeout`) and checks the time after the last lookup: when
-   it is up, the verdict is a refusal, whatever the lookups returned. A lookup that
-   was cut short can look like an empty answer.
-   A new check must make its lookups with the context `Decide` gives it.
+   it is up, the verdict is a refusal, whatever the lookups returned. A
+   lookup that was cut short can look like an empty answer. A new check
+   must make its lookups with the context `Decide` gives it.
 7. **A server's time is bounded.** The requester has a shorter bound
-   (`ownTimeout`) to list its sessions. Prexy never waits for a server to finish closing one of Prexy's
-   own connections.
+   (`ownTimeout`) to list its sessions. Prexy never waits for a server to
+   finish closing one of Prexy's own connections.
 8. **Decisions are rationed.** Session selection and URL opens draw from the
    same per-upstream budget (`decideBurst`, `decideEvery`). Direct and
    queued opens spend one decision each, with or without session or block
@@ -106,8 +106,9 @@ the relay, has to keep them. Each names where it lives. The
 
 20. **Decisions are logged.** Refusals and allowed actions are logged with
     the upstream, action, requester and reason. The lines one server can cause
-    are rate-limited, with separate budgets for refusals and for allowed actions, and a count of
-    the lines left out. Every log line whose frequency a server decides goes
+    are rate-limited, with separate budgets for refusals and for allowed
+    actions, and a count of the lines left out. Every log line whose
+    frequency a server decides goes
     through a limiter (`warn` and `note` in `relay.go`), or carries a
     comment that says what bounds it. URL policy decisions log the action
     and outcome without recording the URL argument.

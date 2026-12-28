@@ -24,10 +24,22 @@ permissions = ["session.select"]
 | `ssh`, `sbx`, `docker`, `command`, `endpoint` | How Prexy reaches the Rex server. Choose one. See [Upstreams](#upstreams). |
 | `socket` | Optional remote Unix socket path for `ssh`, `sbx`, or `docker`. Prexy discovers it by default. |
 | `permissions` | Optional. What the server may ask of your Mac. Omitted or empty grants nothing. See [Permissions](#permissions). |
-| `ssh_agent_socket` | Optional local agent socket for the `ssh-agent` permission. Defaults to Prexy's `SSH_AUTH_SOCK`. See [SSH agent forwarding](#ssh-agent-forwarding). |
+| `ssh_agent_socket` | Optional local agent socket. Allowed only with the `ssh-agent` permission. Defaults to Prexy's `SSH_AUTH_SOCK`. See [SSH agent forwarding](#ssh-agent-forwarding). |
 | `local_forwards` | Optional list of the server's loopback ports to forward to your Mac, for `rex open` on localhost URLs. See [Localhost](open-permissions.md#localhost). |
 
-Prexy rejects unknown keys. Restart Prexy to apply file changes.
+`ssh`, `sbx` and `docker` are inline tables with these keys:
+
+| Key | In | Meaning |
+| --- | --- | --- |
+| `host` | `ssh` | Required. The SSH host. See [SSH](#ssh). |
+| `sandbox` | `sbx` | Required. The sandbox name. See [sbx](#sbx). |
+| `container` | `docker` | Required. The container name or ID. See [Docker](#docker). |
+| `user` | `docker` | Optional. The user who runs Rex in the container. |
+| `rex_path`, `socat_path` | all three | Optional. Absolute paths of `rex` and `socat` on the server's machine, for when they aren't on its `PATH`. See [What `ssh`, `sbx` and `docker` need](#what-ssh-sbx-and-docker-need). |
+
+Prexy rejects unknown keys and doesn't start with a mistake in the file.
+Run `prexy reload` to apply file changes to the service, or stop and
+start `prexy run`.
 
 ## Listeners
 
@@ -273,15 +285,21 @@ Settings that exist only in your shell, such as `SSH_AUTH_SOCK` or
 `DOCKER_HOST`, don't reach it.
 
 The log is `~/Library/Logs/prexy.log`. Prexy doesn't rotate it. Prexy
-limits how fast a server can add lines to it. To clear
-it, run `prexy stop`, delete the file, and run `prexy start`.
+limits how fast a server can add lines to it. To clear it, run
+`prexy stop`, delete the file, and run `prexy start`.
 
 ### In the foreground and on Linux
 
-Run `prexy run -v`. Prexy writes logs to stderr. Each `listening` line
-names an upstream and its `listen` address, which is the endpoint to give
-your Rex client. Use Ctrl+C to stop, and start it again to apply
-configuration changes.
+Run `prexy run -v`. Prexy writes logs to stderr, with a `listening` line
+for each upstream. Its `listen` value tells you the endpoint to give your
+Rex client:
+
+| Log line has | Endpoint for the client |
+| --- | --- |
+| `listen=unix:/Users/me/.prexy/devbox.sock` | `/Users/me/.prexy/devbox.sock` |
+| `listen=tcp:127.0.0.1:47311` | `http://127.0.0.1:47311` |
+
+Use Ctrl+C to stop, and start it again to apply configuration changes.
 
 macOS is the platform Prexy is used and tested on, with Rex.app as the
 client. The Linux builds are for Rex clients on other platforms as they
@@ -323,7 +341,7 @@ In service mode the log is `~/Library/Logs/prexy.log`.
 | Symptom | What to check |
 | --- | --- |
 | The socket is missing or Rex.app won't add it | Start Prexy and look for a `listening` line for that upstream. In service mode check `prexy status`. Use the expanded absolute socket path in Rex.app. |
-| The socket exists but Rex.app won't connect | A running listener can still have an unreachable upstream. Look for `asking for the server's socket` or `upstream request failed` in the log. Run the upstream command as the same user and with the same environment as Prexy. |
+| The socket exists but Rex.app won't connect | A running listener can still have an unreachable upstream. Look for `could not reach upstream` in the log and read its `err`. An `err` with `asking for the server's socket` means the `ssh`, `sbx` or `docker` command failed, or didn't find `rex` on the server's machine. Run the command from the `listening` line as the same user and with the same environment as Prexy. |
 | It works in the foreground but fails as a service | Check the `PATH` saved by `prexy setup` and any shell-only settings your transport or agent uses. Rerun setup if the executable, config path, or `PATH` changed. |
 | `no common API revision` | Run `rex version` on the server and check Rex.app's version. Both must support API revision 31. |
 | An action prints `Prexy does not permit upstream …` | The upstream doesn't have the permission for that action. See [Permissions](#permissions) for what can be granted. |

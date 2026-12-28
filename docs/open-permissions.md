@@ -190,6 +190,13 @@ A refused `rex open` prints Prexy's reason, such as
 queued open is removed. Prexy logs each allowed and refused open without
 the URL.
 
+Since the log leaves the URL out, ask the tool for it when you need to
+write a rule. Run the tool on the server with `BROWSER=echo`, for example
+`BROWSER=echo gh auth login`, so that it prints the URL in place of
+opening it. Many tools also print the URL themselves when the browser
+step fails. The rule needs the URL's host, its port if it has one, and
+its path. Leave out the query string.
+
 Direct and queued opens share a per-upstream budget with `session.select`:
 a burst of 32, replenished by one per second. See [Limits](limits.md).
 
