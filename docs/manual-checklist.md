@@ -23,9 +23,9 @@ there, use `rex client ls --short=false` to find Rex.app's client ID and
 `rex ls --short=false` to find the full session IDs. In the commands
 below, substitute the client ID for `APP`.
 
-Record each result in [compatibility.md](compatibility.md) with the date
-and the versions of Rex.app, the Rex server, and Prexy, and take what you
-checked off its list of open checks.
+When a result changes what Rex.app does with
+[traffic that Prexy passes on](security.md#traffic-that-still-reaches-rexapp),
+update that section of the security model.
 
 ## Basic compatibility
 

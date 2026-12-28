@@ -6,7 +6,6 @@ what it leaves open. Start with
 and [Known gaps](#known-gaps).
 
 Related pages: [Limits](limits.md) has every bound named here.
-[Compatibility](compatibility.md) says what has been tested with Rex.app.
 [Authorization invariants](invariants.md) is for code changes. To report
 a vulnerability, see [SECURITY.md](../SECURITY.md).
 
@@ -98,8 +97,7 @@ Rex protocol.
 
 Prexy passes the following traffic. What Rex.app does with it depends on
 the app's version and settings. Each item says what was seen with
-Rex.app 1.0.0; [Compatibility](compatibility.md#checked-with-rexapp) has
-the full record.
+Rex.app 1.0.0.
 
 1. **Key bindings from the server's `init.lua`.** `client.keymap` returns the
    server's merged bindings, which can bind any key to any client action with
@@ -260,5 +258,5 @@ policy. What it exposes:
   HTTP refusals each have their own budget, so a flood of refusals can't
   hide them.
 - **Only API revision 31 was checked.** Upgrading Rex.app or the servers
-  keeps working while they still speak revision 31. See
-  [Compatibility](compatibility.md).
+  keeps working while they still speak revision 31. `rex version` prints
+  the revisions a build supports.

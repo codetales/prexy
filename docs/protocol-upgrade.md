@@ -94,13 +94,13 @@ you do.
       Rex.app, with `prexy run -v`.
 - [ ] Read the log for `dropped unknown message` and `dropped event` lines
       you didn't cause. Each is traffic the allow lists don't know.
-- [ ] Record what you saw in [compatibility.md](compatibility.md), in a
-      new dated section under "Checked with Rex.app". Keep the older ones.
+- [ ] Update what the security model says Rex.app does with
+      [traffic that still reaches it](security.md#traffic-that-still-reaches-rexapp),
+      and the Rex.app version it names.
 
 ## 7. Documents
 
 - [ ] Update the revision in the [README](../README.md),
-      [compatibility page](compatibility.md#supported-versions),
       [configuration reference](configuration.md#troubleshooting),
       [design overview](how-it-works.md#how-messages-are-read), and
       [security model](security.md).

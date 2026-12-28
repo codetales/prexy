@@ -40,8 +40,7 @@ Before you open a pull request, run `mise run lint` and `mise run test`.
   [docs/protocol-upgrade.md](docs/protocol-upgrade.md).
 - Behaviour that only the real Rex.app can show is checked by hand, with
   [docs/manual-checklist.md](docs/manual-checklist.md). Run the steps your
-  change touches, and all of them after upgrading Rex. Record the results
-  in [docs/compatibility.md](docs/compatibility.md).
+  change touches, and all of them after upgrading Rex.
 
 ## Fuzzing
 
@@ -73,8 +72,7 @@ For each release:
    release commit. Check the archive contents and run
    `ruby -c dist/prexy.rb` to validate the generated formula.
 2. Work through [the Rex.app checklist](docs/manual-checklist.md) on a
-   Mac with a build of the release commit, and record the results in
-   [docs/compatibility.md](docs/compatibility.md). To check the published
+   Mac with a build of the release commit. To check the published
    archives the same way, tag a release candidate first: a tag like
    `v1.2.3-rc.1` publishes a GitHub prerelease and skips the tap update.
 3. Tag the release commit on `main` and push that tag. For example,

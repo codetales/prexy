@@ -55,12 +55,6 @@ covers macOS with Rex.app. For Linux, see
 Rex.app and the Rex server must both support Rex API revision 31.
 `rex version` prints the revisions a build supports.
 
-> **Test status.** The automated tests run Prexy against a real Rex
-> server with a stand-in for Rex.app. The checks with Rex.app itself were
-> made on an earlier build and haven't been repeated for this one. The
-> `ssh` upstream, the macOS service and `rex open` have not been tried
-> with Rex.app. [Compatibility](docs/compatibility.md) has the details.
-
 ## Quick start
 
 1. **Get the server ready.** This example uses an SSH host called
@@ -146,8 +140,6 @@ fails to connect or an action is refused.
   Rex.app, and known gaps.
 - [Limits](docs/limits.md): the fixed bounds on what a server can make
   Prexy do.
-- [Compatibility](docs/compatibility.md): supported Rex versions and what
-  has been tested with Rex.app.
 - [Reporting vulnerabilities](SECURITY.md) and [contributing](CONTRIBUTING.md).
 
 ## License
