@@ -196,12 +196,24 @@ func (a *Authorizer) Decide(ctx context.Context, up *config.Upstream, req Action
 	// Checked after every lookup: a decision that ran out of time is never
 	// an allow. A lookup that the time cut short may have answered with an
 	// error that reads like a host being offline, or not at all.
-	if v.Allowed() && ctx.Err() != nil {
+	if v.Allowed() && outOfTime(ctx) {
 		late := deny(codeInternal, "prexy ran out of time deciding on %s; nothing was done.", safeName(req.Action))
 		late.Peers = v.Peers
 		return late
 	}
 	return v
+}
+
+// outOfTime reports whether ctx has ended or its deadline has passed. The
+// clock is asked as well as ctx: a context reports its deadline a moment
+// after it passes, and in that moment a lookup that set the deadline on its
+// connection may already have failed for it.
+func outOfTime(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	deadline, ok := ctx.Deadline()
+	return ok && !time.Now().Before(deadline)
 }
 
 func safeName(s string) string {
@@ -484,7 +496,7 @@ func (a *Authorizer) peers(ctx context.Context, self string) []peer {
 		}(&peers[i])
 	}
 	wg.Wait()
-	inTime = inTime && ctx.Err() == nil
+	inTime = inTime && !outOfTime(ctx)
 	now := a.now()
 	a.mu.Lock()
 	defer a.mu.Unlock()
