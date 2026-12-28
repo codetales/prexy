@@ -1,9 +1,15 @@
 # Limits
 
+This is a reference for anyone reviewing Prexy's security or wondering why
+a request was refused. You don't need it to use Prexy.
+
 A hostile server decides how many messages, sessions and IDs Prexy sees.
 These bounds keep it from deciding how much memory, log space and how many
 processes Prexy uses. Reaching a limit never allows anything: the result is a
 refusal, a drop or a closed connection.
+
+The numbers are Prexy's own, not Rex's. Each is a constant in the code, set
+well above what ordinary use needs, and none can be configured.
 
 | What | Limit | At the limit |
 | --- | --- | --- |

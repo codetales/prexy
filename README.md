@@ -57,6 +57,8 @@ Or download an archive from
    Prexy, never directly.
 
 After changing the configuration or upgrading Prexy, run `prexy start`.
+`prexy status` says whether the service is running and where its log is, in
+case something doesn't connect.
 
 If the server also listens on the network, anything that can reach that port
 bypasses Prexy. Start its Rex server without `--extra-listen …` and
@@ -81,7 +83,6 @@ and checks that the session is among them.
   the ways to reach a server, SSH agent forwarding, the service commands.
 - [How Prexy works](docs/how-it-works.md): what is checked, rebuilt, refused
   and dropped.
-- [Limits](docs/limits.md): the bounds on what a server can make Prexy do.
 - [Security](docs/security.md): threat model, accepted risks, known gaps.
 
 Report vulnerabilities as [SECURITY.md](SECURITY.md) describes.

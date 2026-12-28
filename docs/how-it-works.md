@@ -1,93 +1,87 @@
 # How Prexy works
 
-Prexy pins the control protocol to Rex API revision 31. It lowers the client's
-`hello` to 31, and the server translates every message to that revision.
-Nothing from the server reaches Rex.app until the server has sent a valid
-`welcome` at revision 31.
+Prexy is a proxy that sits between Rex.app and a Rex server. For each server
+in its configuration it opens a listener on your Mac. You point Rex.app at
+that listener instead of at the server, and Prexy opens the matching
+connection to the server:
 
-The client never receives a control message as the server wrote it. Prexy
-reads each one strictly and builds the message it sends: the envelope from
-the fields it knows, and everything it bases a decision on from the values it
-checked. Strictly means: a message with the same key twice in any object, at
-any depth, or with a key that differs only in case from a field Prexy reads,
-is not accepted. Prexy and Rex.app therefore can't understand one message in
-two ways. Payloads Prexy has no rule about, such as an allowed event or the
-result of an ordinary request, pass as the server's JSON once the message
-has passed that check.
+```
+Rex.app  ──►  Prexy  ──►  Rex server
+```
 
-| Path | What Prexy does |
+To Rex.app, the listener is the server. To the server, Prexy is the client.
+Terminals, input and output pass through unchanged. What Prexy changes is
+the control connection, over which a server can ask Rex.app to do things:
+
+- A request from the server to act on your Mac is checked against that
+  server's `permissions`. Without a matching permission it is refused, and
+  Rex.app never sees it.
+- Everything else the server sends is either on a list of message types
+  Prexy knows to be harmless, and passes, or is dropped.
+
+Each server has its own listener and its own permissions, so what one server
+is granted says nothing about another.
+
+## What happens to each kind of traffic
+
+| Traffic | What Prexy does |
 | --- | --- |
-| `welcome` | Must be the server's first message, with protocol `rex.control.v1` and `api_revision` 31. Rebuilt from the revision-31 fields. `carriers` and `features` are removed, so the client can't open a direct QUIC connection that skips Prexy, and so are fields Prexy doesn't know. |
-| `client_perform_requested` (`rex do`, `rex open`, `client.perform`) | Checked against the host's permissions. An allowed request is rebuilt with the arguments Prexy checked. A refused one is answered with `client.reply` and never reaches Rex.app. |
-| `client_actions` in `client.action` results (`rex.client.queue`) | Checked against the same permissions. The result is rebuilt with only the allowed entries. Only the first 16 entries are checked; the rest are removed. |
-| `client_call_requested` (cross-server calls) | Always refused, and Prexy removes `servers`/`server` from outgoing `client.action`. |
-| Tunnel `connection_requested` (`rex forward -R`, ssh-agent forwarding) | Dropped, except for SSH agent tunnels on hosts with the `ssh-agent` permission. See [SSH agent forwarding](configuration.md#ssh-agent-forwarding). |
-| Unknown message, event, session-event or block-event types | Dropped and logged (fail closed). |
-| Events on Prexy's allow lists | Delivered with their payload unchanged, in a rebuilt envelope. Event `seq` is renumbered, so dropped events leave no gap. |
-| Responses | Delivered only to a request the client is waiting on, and only once. Request ids get a prefix on the way to the server, so Prexy's own replies can't collide with the client's ids. |
-| `/api/control` | Passed on only as a WebSocket handshake that offers `rex.control.v1`. Any other request gets 426 or 400, and the server is not contacted. |
-| `/api/data` (terminal and byte streams) | Relayed as raw bytes, unparsed. |
-| `/api/help`, `/llms.txt` | Relayed without the server's headers, with a content type Prexy sets. Every other path, `/llms.html` included, returns 404. |
+| Terminal input and output (`/api/data`) | Relayed as raw bytes, unparsed. |
+| A request to perform a client action (`rex do`, `rex open`) | Checked against the host's permissions. An allowed request is rebuilt from the arguments Prexy checked. A refused one is answered by Prexy and never reaches Rex.app. |
+| Client actions a server queues in its answer to a key binding | Checked against the same permissions; only the allowed ones stay. |
+| Calls from one server to another through your client | Always refused. |
+| Tunnels into your Mac (`rex forward -R`, SSH agent forwarding) | Dropped, except SSH agent tunnels on hosts with the `ssh-agent` permission. See [SSH agent forwarding](configuration.md#ssh-agent-forwarding). |
+| Events and answers to Rex.app's own requests | Known types pass with their content unchanged. Unknown types are dropped and logged. |
+| Other HTTP paths | `/api/help` and `/llms.txt` are relayed as inert text. Every other path returns 404. |
 
-Malformed traffic is handled so that nobody waits on it:
+[Security](security.md#handled-by-prexy) lists every mechanism Prexy
+handles, with the risk behind each.
 
-- A request to the client that Prexy can't read unambiguously is refused with
-  `client.reply` and the code `bad_request`.
-- A response Prexy can't read is replaced by an error response of Prexy's own
-  (`internal`, status 502).
-- Any other unreadable message is dropped.
-- A missing, malformed or repeated `welcome`, an event `seq` that doesn't
-  rise, or a request id the client reuses while it is still waiting closes
-  the connection with status 1002. A `welcome` at another revision closes it
-  with 1008, and so does a client `hello` that needs a revision newer than
-  31.
+## How messages are read
 
-### Refusals
+Prexy sanitizes every control message before it passes it on. It rebuilds
+the message from the fields it knows, and it rejects a message that has a
+key twice or a key in mixed case, so that Prexy and Rex.app can't read one
+message in two ways.
+
+A message Prexy can't read never leaves anyone waiting:
+
+- a request to Rex.app is refused with `bad_request`;
+- an answer to Rex.app is replaced by an error of Prexy's own;
+- anything else is dropped;
+- a server that breaks the protocol's opening or its ordering is
+  disconnected.
+
+## Refusals
 
 Refusals use the error codes of Rex's `client.reply`:
 
-- `refused` for actions the host isn't permitted, for sessions that aren't
-  the host's, and when the host asks for more actions than Prexy decides on
-  in a short time.
-- `bad_request` for malformed arguments to a permitted action.
-- `not_found` for a window outside the session.
-- `internal` when Prexy could not ask the host itself for its sessions,
-  windows or blocks, or ran out of time deciding.
+- `refused`: the host lacks the permission, the session isn't its own, or
+  it asks too often.
+- `bad_request`: the arguments are malformed.
+- `not_found`: the window isn't in the session.
+- `internal`: Prexy couldn't check with the host in time.
 
 Every message ends with "nothing was done." Refusals are logged with the
 host, action, requester and reason. The log lines a host can cause are
 limited, see [Limits](limits.md); a line that follows a gap says how many were
 left out (`lines_left_out=N`).
 
-A request that Prexy refuses at its HTTP edge, before there is a control
-connection, is logged as `refused a request` with the status and the reason:
-a `Host` that isn't loopback or a browser header on a TCP listener (403), a
-path Prexy doesn't relay (404), a method other than GET or HEAD (405), or a
-request to `/api/control` that isn't a control handshake (426 or 400).
+Prexy also refuses HTTP requests it doesn't relay, such as one that comes
+from a browser or names an unknown path. The log has a `refused a request`
+line for each, with the status and the reason.
 
-### What `session.select` requires
+## What `session.select` requires
 
-Before allowing `session.select`, Prexy checks the request over short
-connections of its own to the requesting server:
+Before allowing a `session.select`, Prexy asks the requesting server for its
+sessions and checks that:
 
-- The arguments are `session_id` and, optionally, `window_id`, and nothing
-  else.
-- The session must be in the requesting server's `session.list` now.
-- A `window_id` must be one of the session's windows.
-- The envelope's `session_id` and `block_id` must belong to that server too.
+- the arguments are a `session_id` and, optionally, a `window_id`;
+- the session is in that server's list;
+- the window, if given, is one of the session's windows.
 
-The list is the server's own word. Prexy does not ask the other configured
-servers whether a session is theirs, so a server that is off holds nothing
-up. A server that lists another server's session ID as its own passes this
-check; [Security](security.md#known-gaps) says what that rests on.
+Prexy trusts the list the server reports, and does not ask the other servers
+whether a session is theirs. [Security](security.md#known-gaps) says what
+that leaves open, and [Limits](limits.md) how long a decision may take.
 
-A decision has 5 seconds. The server has 2 of them to list its sessions; the
-rest is for the session's windows and blocks. A decision that is not made
-within the 5 seconds is refused, whatever Prexy had found by then.
-
-A host gets 32 decisions at once and one more every second. Past that Prexy
-refuses without asking the server. Every decision that is made asks the
-server anew; nothing is cached to save queries.
-
-See [docs/security.md](security.md) for what Prexy does and doesn't
-protect against.
+See [Security](security.md) for what Prexy does and doesn't protect against.

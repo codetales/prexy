@@ -1,7 +1,9 @@
 # Manual checklist with Rex.app
 
-The automated tests use a Go stand-in for Rex.app. Run this list once with the
-real app, and again after upgrading Rex. Run Prexy with `-v` and keep its log
+This list is for whoever maintains Prexy, not for its users. The automated
+tests use a Go stand-in for Rex.app, so what the real app does has to be
+checked by hand. Run the list once with the real app, and again after
+upgrading Rex. Run Prexy with `-v` and keep its log
 open.
 
 Setup: one disposable remote server (call it `sandbox`) behind Prexy, with a
