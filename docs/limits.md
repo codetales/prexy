@@ -29,6 +29,9 @@ refusal, a drop or a closed connection.
 | SSH agent tunnels remembered per host | 256, and 4 clients per tunnel | The oldest is forgotten and its connection requests are dropped until its forwarder creates a new tunnel. |
 | Other blocks created through prexy and remembered as not agent tunnels, per host | 1024 | The oldest is forgotten. |
 | Blocks a connection claimed with `session.own_block`, remembered per connection | 64 | The oldest is forgotten; a tunnel among them can no longer be taken over on that connection. |
+| Time for an `ssh`, `sbx` or `docker` host to name its socket | 10 seconds | The question is ended, connections that waited for it fail, and the next connection asks again. |
+| The host's answer to that question | 64 KiB | The answer is refused whole. |
+| Questions for the socket in flight, per host | 1 | Connections that need the answer wait for the same question. |
 | Stopping | 5 seconds | prexy exits and logs that connections were still open. |
 
 Two more behaviours follow from these:

@@ -249,6 +249,46 @@ func (l *logBuffer) String() string {
 type mode struct {
 	command    bool // upstreams through a command (socat) instead of a socket
 	unixListen bool // prexy listens on Unix sockets instead of loopback TCP
+	sbx        bool // upstreams as sbx sandboxes, with a stand-in for sbx
+	docker     bool // upstreams as Docker containers, with a stand-in for docker
+}
+
+// fakeRunners puts an `sbx` and a `docker` first on the PATH. Their
+// `sbx exec NAME ...` and `docker exec -i --user dev NAME ...` run the rest
+// where `rex` reaches the server called NAME, as inside its sandbox or
+// container.
+func fakeRunners(t *testing.T, servers map[string]*rexServer) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, s := range servers {
+		if err := os.WriteFile(filepath.Join(dir, name+".server"), []byte("unix://"+s.sock), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sbx := `#!/bin/sh
+[ "$1" = exec ] || { echo "sbx: unexpected $1" >&2; exit 2; }
+REX_SERVER=$(cat "$(dirname "$0")/$2.server") || exit 2
+export REX_SERVER
+shift 2
+exec "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "sbx"), []byte(sbx), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	docker := `#!/bin/sh
+[ "$1 $2 $3 $4" = "exec -i --user dev" ] || { echo "docker: unexpected $*" >&2; exit 2; }
+REX_SERVER=$(cat "$(dirname "$0")/$5.server") || exit 2
+export REX_SERVER
+shift 5
+exec "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(docker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rexBinary(t), filepath.Join(dir, "rex")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func freePort(t *testing.T) int {
@@ -279,7 +319,16 @@ func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]st
 			// Like `sbx exec box socat ...` or `ssh host socat ...`, minus the hop.
 			up.Endpoint, up.Command = "", []string{"socat", "STDIO", "UNIX-CONNECT:" + s.sock}
 		}
+		if m.sbx {
+			up.Endpoint, up.Sbx = "", &config.Sbx{Sandbox: name}
+		}
+		if m.docker {
+			up.Endpoint, up.Docker = "", &config.Docker{Container: name, User: "dev"}
+		}
 		cfg.Upstreams = append(cfg.Upstreams, up)
+	}
+	if m.sbx || m.docker {
+		fakeRunners(t, servers)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
@@ -443,6 +492,24 @@ func TestIntegrationCommand(t *testing.T) {
 		t.Skip("socat not found")
 	}
 	runIntegration(t, mode{command: true})
+}
+
+// TestIntegrationSbx runs the same suite with every upstream an sbx sandbox:
+// prexy builds the command and asks each server for its socket.
+func TestIntegrationSbx(t *testing.T) {
+	if _, err := exec.LookPath("socat"); err != nil {
+		t.Skip("socat not found")
+	}
+	runIntegration(t, mode{sbx: true})
+}
+
+// TestIntegrationDocker runs the same suite with every upstream a Docker
+// container.
+func TestIntegrationDocker(t *testing.T) {
+	if _, err := exec.LookPath("socat"); err != nil {
+		t.Skip("socat not found")
+	}
+	runIntegration(t, mode{docker: true})
 }
 
 func runIntegration(t *testing.T, m mode) {
@@ -693,7 +760,7 @@ func decodeTicket(s string) ([]byte, error) {
 func TestCommandFailure(t *testing.T) {
 	cfg := &config.Config{Upstreams: []config.Upstream{{
 		Name: "broken", Listen: "127.0.0.1:2",
-		Command: []string{"sh", "-c", "echo 'sbx: sandbox boxy is not running' >&2; exit 3"},
+		Command: []string{"sh", "-c", "echo 'sbx: sandbox box is not running' >&2; exit 3"},
 	}}}
 	logs := &logBuffer{}
 	p := proxy.New(cfg, slog.New(slog.NewTextHandler(logs, nil)), "test")
@@ -704,7 +771,7 @@ func TestCommandFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("dial through prexy: %v, want HTTP 502", err)
 	}
-	if !strings.Contains(logs.String(), "sandbox boxy is not running") {
+	if !strings.Contains(logs.String(), "sandbox box is not running") {
 		t.Fatalf("log lacks the command's stderr:\n%s", logs.String())
 	}
 }

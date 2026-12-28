@@ -11,7 +11,7 @@ Unix-socket listener:
 [[upstream]]
 name = "sandbox"
 listen = "~/.prexy/sandbox.sock"
-command = ["ssh", "-o", "BatchMode=yes", "sandbox", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
+ssh = { host = "sandbox" }
 permissions = ["session.select"]
 ```
 
@@ -186,8 +186,9 @@ reacts, not whether prexy does its part, which the automated tests cover.
     handshake of version 13 that offers `rex.control.v1`. Step 1 passing is
     the evidence. If Rex.app can't connect, look for `refused a request`
     with `status=426` or `status=400` in prexy's log.
-35. **Slow hosts.** With a `command` upstream that is slow to connect, such
-    as `ssh` without connection sharing, repeat step 3 a few times. A host
+35. **Slow hosts.** With an upstream whose command is slow to connect, such
+    as a `command` that runs `ssh` without connection sharing, repeat step 3
+    a few times. A host
     has 2 seconds to list its sessions. If prexy refuses with "could not
     list the sessions" or "ran out of time", record how long
     `time ssh devbox true` takes.
@@ -199,7 +200,22 @@ reacts, not whether prexy does its part, which the automated tests cover.
     a session open, cut the connection to the sandbox for more than 60 s,
     then restore it. prexy logs `SSH agent forward taken over`, and
     `ssh-add -l` works again in the session that existed before the drop.
-38. **Restart after an error exit.** Run
+38. **`ssh` upstream.** With the setup above, prexy's log has one
+    `found the server's socket` line with the whole command. Open several
+    terminals at once: all connect, and
+    `ssh -o ControlPath=~/.prexy/ssh/%C -O check sandbox` says
+    `Master running`. Restart the Rex server on the sandbox: Rex.app
+    reconnects.
+39. **`sbx` and `docker` upstreams.** Add an upstream with
+    `sbx = { sandbox = "…" }` and one with
+    `docker = { container = "…", user = "…" }`. Each connects, and prexy logs
+    the command it built. After closing a terminal in Rex.app, no `socat`
+    for it is left in the sandbox or the container.
+40. **Programs off the `PATH`.** On a host where `ssh HOST which rex socat`
+    finds nothing, the upstream fails with an error that starts with
+    `asking for the server's socket`. With `rex_path` and `socat_path` set,
+    it connects.
+41. **Restart after an error exit.** Run
     `launchctl kill SIGKILL gui/$(id -u)/local.prexy`. That ends prexy the
     way a failed listener does, as far as launchd can tell: without a
     successful exit. `prexy status` says `running` again within about 10

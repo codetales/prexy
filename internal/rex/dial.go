@@ -31,6 +31,19 @@ type Server struct {
 	BaseURL *url.URL
 	// Transport reaches the server, including over a unix socket.
 	Transport *http.Transport
+	// remote is set for a server reached on an SSH host or in a sandbox.
+	remote *remote
+}
+
+// OnResolve has fn called with the command that carries a connection, each
+// time prexy has asked a server on an SSH host or in a sandbox for its
+// socket. It does nothing for other servers.
+func (s *Server) OnResolve(fn func(argv []string)) {
+	if s.remote != nil {
+		s.remote.mu.Lock()
+		s.remote.onResolve = fn
+		s.remote.mu.Unlock()
+	}
 }
 
 // NewServer builds a Server for a parsed endpoint.
@@ -53,6 +66,14 @@ func NewServer(ep config.Endpoint) *Server {
 		}
 		u = &url.URL{Scheme: "http", Host: "rex"}
 	}
+	var r *remote
+	if ep.Scheme == "remote" {
+		r = &remote{via: ep.Command, rex: ep.Rex, socat: ep.Socat, path: ep.Path, fixed: ep.Path != "", privateDir: ep.PrivateDir}
+		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return r.dial(ctx)
+		}
+		u = &url.URL{Scheme: "http", Host: "rex"}
+	}
 	if ep.Scheme == "unix" {
 		path := ep.Path
 		t.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -60,7 +81,7 @@ func NewServer(ep config.Endpoint) *Server {
 		}
 		u = &url.URL{Scheme: "http", Host: "rex"}
 	}
-	return &Server{BaseURL: u, Transport: t}
+	return &Server{BaseURL: u, Transport: t, remote: r}
 }
 
 // errRedirect refuses a redirect from the server.

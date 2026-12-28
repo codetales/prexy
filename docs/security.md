@@ -266,12 +266,23 @@ off is believed to allow all of them.
   you're typing. prexy only sees input sent to proxied servers, so a guard
   would be partial.
 - **Hosts that bypass prexy aren't protected.** Rex.app's Remote Control switch
-  is global, so a host reached directly gets full remote control. With a
-  `command` upstream (`sbx exec …` or `ssh … socat`), the Rex server listens
+  is global, so a host reached directly gets full remote control. With an
+  `ssh`, `sbx`, `docker` or `command` upstream, the Rex server listens
   only on its Unix socket, and nothing on the network can reach it. This
   holds only once its `--extra-listen`/`--allow-anonymous` listener and any
   published port are gone. Processes inside the sandbox can still use the
   socket; they are the untrusted side either way.
+- **An `ssh`, `sbx` or `docker` host names its own socket.** prexy asks the `rex` on
+  the host for the socket and puts the answer into the command it runs for
+  each connection. It accepts only an absolute path of letters, digits and
+  `. _ + @ - /`, so the answer can't add an option, a second command or a
+  `socat` address. Within that, the host chooses which socket on its own
+  machine prexy connects to. Set `socket` to choose it yourself.
+- **An `ssh` host keeps one SSH connection open.** prexy shares a connection
+  per host, with its control socket in `~/.prexy/ssh` (mode `0700`). It
+  stays for 10 minutes after its last use, also after prexy stops. Any
+  process running as you can run commands on the host over it without
+  logging in again, as it can with your key or agent.
 - **A host can block `session.select` on the other hosts.** prexy refuses
   when it can't tell whose a session is, so a host stops the others by:
   - being unreachable for more than 2 minutes after its last listing, or
@@ -301,7 +312,8 @@ off is believed to allow all of them.
 - **SSH agent forwarders are capped per host, not in total.** A host with
   more than 32 sessions gets forwarding in 32 of them, and a host with more
   than 1024 gets none. Each host with `ssh-agent` can make prexy run 32
-  `rex` processes, and for a `command` upstream as many of its command, so
+  `rex` processes, and for an `ssh`, `sbx`, `docker` or `command` upstream as many of
+  its command, so
   the total grows with the number of such hosts you configure.
 - **An `ssh-agent` host decides which of its connections is a tunnel's
   client.** Client IDs come from the server's welcome, and prexy records a
@@ -317,7 +329,7 @@ off is believed to allow all of them.
 - **A host can make prexy query the others.** Each decision on a permitted
   action connects to every configured upstream. A host with `session.select`
   can cause 32 such rounds at once and one per second after, each a process
-  per `command` upstream. A host that stalls can also hold each of its own
+  per `ssh`, `sbx`, `docker` or `command` upstream. A host that stalls can also hold each of its own
   decisions for up to 5 seconds, and another host's for up to 2.
 - **Log lines can be left out.** A host that floods prexy with refused
   requests gets 60 lines at once and then one per 10 seconds. The lines left
@@ -334,7 +346,7 @@ off is believed to allow all of them.
 ## Observed with Rex.app 1.0.0 (2026-12-15)
 
 These results come from a live session with Rex.app behind prexy, with
-Remote Control on and Boxy as the upstream. **They predate the hardening in
+Remote Control on and an sbx sandbox as the upstream. **They predate the hardening in
 the first public release**: at the time prexy forwarded allowed messages as
 the server sent them and did not yet check the welcome. What they say about
 Rex.app still stands. What the hardening changed for Rex.app is listed in
@@ -374,6 +386,12 @@ for the client. The behaviours below are new in the first public release and
 have not been tried with the real Rex.app.
 [manual-checklist.md](manual-checklist.md) has a check for each.
 
+- **The `ssh`, `sbx` and `docker` upstreams.** They were tried on Linux
+  only: `ssh` against a local SSH server, `docker` against a local
+  container, and `sbx` not at all, only through a stand-in that takes
+  `sbx exec NAME COMMAND…`. Not tried: the real `sbx`, macOS, launchd's
+  environment, and Rex.app's many connections at once over one shared SSH
+  connection.
 - **Browser headers.** Whether Rex.app sends `Origin` or a `Sec-Fetch-*`
   header. If it does, a TCP listener answers it with 403 and logs
   `refused a request` with the header's name. Unix-socket listeners are
@@ -383,9 +401,12 @@ have not been tried with the real Rex.app.
   handshake of version 13 that offers `rex.control.v1`. If not, prexy
   answers 426 or 400 and logs why.
 - **Time limits against real hosts.** Whether 2 seconds is enough for a
-  host behind a slow `command`, such as `ssh` without connection sharing,
+  host behind a slow command, such as `ssh` without connection sharing,
   to list its sessions. If not, `session.select` is refused with `internal`
   for that host, or with a message that names it for the others.
+  For an `ssh`, `sbx` or `docker` host, the first connection also waits for
+  the host to name its socket. The question carries on after the 2 seconds,
+  so the next attempt finds the answer.
 - **The decision limit.** Whether ordinary use of `rex do session.select`
   ever needs more than 32 decisions at once and one per second after.
 - **HTTP paths and types.** Whether Rex.app needs `/llms.txt` or

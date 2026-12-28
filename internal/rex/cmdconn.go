@@ -124,10 +124,15 @@ func (c *cmdConn) ended(err error) error {
 func (c *cmdConn) failure() error {
 	msg := strings.TrimSpace(c.stderr.String())
 	if msg == "" {
-		return fmt.Errorf("%s: %v", c.name, c.waitErr)
+		return &commandError{fmt.Sprintf("%s: %v", c.name, c.waitErr)}
 	}
-	return fmt.Errorf("%s: %v: %s", c.name, c.waitErr, msg)
+	return &commandError{fmt.Sprintf("%s: %v: %s", c.name, c.waitErr, msg)}
 }
+
+// commandError says that a connection's command ended with a failure.
+type commandError struct{ msg string }
+
+func (e *commandError) Error() string { return e.msg }
 
 func (c *cmdConn) Write(p []byte) (int, error) {
 	n, err := c.in.Write(p)
@@ -170,21 +175,29 @@ type cmdAddr string
 func (a cmdAddr) Network() string { return "exec" }
 func (a cmdAddr) String() string  { return string(a) }
 
-// limitedBuffer keeps the first stderrLimit bytes written to it.
+// limitedBuffer keeps the first limit bytes written to it, or the first
+// stderrLimit if limit is zero.
 type limitedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu    sync.Mutex
+	buf   bytes.Buffer
+	limit int
+	// dropped says that more was written than is kept.
+	dropped bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if room := stderrLimit - b.buf.Len(); room > 0 {
-		if len(p) > room {
-			b.buf.Write(p[:room])
-		} else {
-			b.buf.Write(p)
-		}
+	limit := b.limit
+	if limit == 0 {
+		limit = stderrLimit
+	}
+	room := limit - b.buf.Len()
+	if len(p) > room {
+		b.dropped = true
+		b.buf.Write(p[:room])
+	} else {
+		b.buf.Write(p)
 	}
 	return len(p), nil
 }

@@ -118,6 +118,11 @@ func New(cfg *config.Config, log *slog.Logger, version string) *Proxy {
 		u := &cfg.Upstreams[i]
 		ep, _ := u.Target() // validated by config.Load
 		servers[u.Name] = rex.NewServer(ep)
+		// What runs is not in the configuration for an SSH host or a
+		// sandbox, so the log says it.
+		servers[u.Name].OnResolve(func(argv []string) {
+			log.Info("found the server's socket", "upstream", u.Name, "command", argv)
+		})
 		cfgs = append(cfgs, u)
 	}
 	auth := NewAuthorizer(cfgs, &serverInspector{servers: servers, version: version})
@@ -153,6 +158,14 @@ func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *s
 	return u
 }
 
+// reaches returns the command that reaches the upstream, if one does: the
+// configured one, or the one prexy built for an SSH host or a sandbox,
+// which is followed by the bridge to the server's socket.
+func (u *upstream) reaches() []string {
+	ep, _ := u.cfg.Target()
+	return ep.Command
+}
+
 // Run listens on every upstream's address until ctx ends or a listener
 // fails. It then drops every client and upstream connection and waits, up to
 // stopTimeout, for them to end. Unix sockets are removed when it returns. It
@@ -179,7 +192,7 @@ func (p *Proxy) Run(ctx context.Context) error {
 		}
 		listeners = append(listeners, ln)
 		u.unix = network == "unix"
-		p.log.Info("listening", "upstream", u.cfg.Name, "listen", network+":"+ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.cfg.Command, "permissions", u.cfg.Permissions)
+		p.log.Info("listening", "upstream", u.cfg.Name, "listen", network+":"+ln.Addr().String(), "endpoint", u.cfg.Endpoint, "command", u.reaches(), "permissions", u.cfg.Permissions)
 		if !u.unix {
 			p.log.Warn("a TCP listener accepts every local user and process; a Unix socket accepts only this user", "upstream", u.cfg.Name)
 		} else if open := sharedDir(filepath.Dir(addr)); open != "" {
