@@ -1,307 +1,240 @@
 # Configuration and running
 
-`~/.config/prexy/config.toml` (under `$XDG_CONFIG_HOME` if that is set), or
-`--config PATH`. The file is a list of `[[upstream]]` tables, at least one.
-Unknown keys are an error.
+Prexy reads `~/.config/prexy/config.toml` by default. If `XDG_CONFIG_HOME`
+is set, it reads `$XDG_CONFIG_HOME/prexy/config.toml`. Use
+`prexy run --config PATH` or `prexy setup --config PATH` to choose a file.
 
-| Key | Required | Meaning |
-| --- | --- | --- |
-| `name` | yes | Identifies the upstream in logs and refusal messages. Unique. |
-| `listen` | yes | Where Rex.app connects: a Unix socket path or a loopback address with a fixed port. Unique. See [Listeners](#listeners). |
-| `ssh` | one of the five | `{ host = "…" }`: the server is on an SSH host. Also takes `rex_path` and `socat_path`. See [SSH hosts, sandboxes and containers](#ssh-hosts-sandboxes-and-containers). |
-| `sbx` | one of the five | `{ sandbox = "…" }`: the server is in an sbx sandbox. Also takes `rex_path` and `socat_path`. See [SSH hosts, sandboxes and containers](#ssh-hosts-sandboxes-and-containers). |
-| `docker` | one of the five | `{ container = "…" }`: the server is in a Docker container. Also takes `user`, `rex_path` and `socat_path`. See [SSH hosts, sandboxes and containers](#ssh-hosts-sandboxes-and-containers). |
-| `command` | one of the five | A program and its arguments whose stdin and stdout carry one connection to the server. See [Your own command](#your-own-command). |
-| `endpoint` | one of the five | The server's address: `http://host:port`, `https://host:port` or `unix:///path`. |
-| `socket` | no | With `ssh`, `sbx` or `docker`: the server's Unix socket on its machine. Default: Prexy asks the `rex` there. |
-| `permissions` | no | What the upstream may do: `"session.select"`, `"ssh-agent"`. Empty or missing denies everything. |
-| `ssh_agent_socket` | no | The agent to forward with `ssh-agent`: an absolute path, or one starting with `~/`. Default: Prexy's own `SSH_AUTH_SOCK`. Needs the `ssh-agent` permission. |
-
-```toml
-# Preferred: an SSH host, a sandbox or a container. Prexy runs `ssh`, `sbx`
-# or `docker` to reach the server's Unix socket, so the server needs no
-# network listener at all.
-[[upstream]]
-name = "Devbox"                        # shown in logs and refusals
-listen = "~/.prexy/devbox.sock"        # a Unix socket: only your user can connect
-ssh = { host = "devbox" }              # a Host from ~/.ssh/config
-permissions = ["session.select"]       # empty or missing: deny everything
-
-[[upstream]]
-name = "Sandbox"
-listen = "~/.prexy/sandbox.sock"
-sbx = { sandbox = "dev" }
-permissions = ["session.select"]
-
-[[upstream]]
-name = "Web"
-listen = "~/.prexy/web.sock"
-docker = { container = "web-1", user = "dev" }   # user: who runs the Rex server there
-
-# Or a command of your own, whose stdin and stdout carry the connection.
-[[upstream]]
-name = "Pod"
-listen = "~/.prexy/pod.sock"
-command = ["kubectl", "exec", "-i", "dev-0", "--", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"]
-
-# Or an address: http://host:port, https://host:port or unix:///path.
-[[upstream]]
-name = "Lab"
-listen = "~/.prexy/lab.sock"
-endpoint = "http://lab.local:7297"
-```
-
-`may_be_offline` is no longer a key. Prexy stops with an error that says so
-if a configuration still has it: remove the line.
-
-Prexy reads the configuration once, at start. After a change, run
-`prexy start` to restart the service.
-
-### Listeners
-
-`listen` is where Rex.app connects. It takes one of two forms:
-
-- **A Unix socket path** (`~/.prexy/devbox.sock`, `/abs/path` or
-  `unix:///abs/path`). Rex.app takes the socket's absolute path as the host
-  endpoint. Prexy creates the directory as `0700` if it is missing and the
-  socket as `0600`, so only your user can connect. Prefer this: no port is
-  open at all.
-  - If the directory exists and other users can write to it, Prexy warns at
-    startup: they could put a socket of their own in its place.
-  - The path can be at most 103 bytes long.
-  - A socket left behind by a crash is replaced.
-  - A socket that still answers means another Prexy is running, and Prexy
-    stops with an error.
-  - The socket is removed when Prexy exits. Rex.app checks that the path
-    exists when you add the host, so start Prexy first.
-- **A loopback address** (`127.0.0.1:47311`, `[::1]:47311` or
-  `localhost:47311`). Rex.app takes `http://127.0.0.1:47311` as the endpoint.
-  A TCP listener needs more trust than a socket: **every local user and
-  process can connect to it** and reach that server through Prexy as you do.
-  Prexy logs a warning for each TCP listener when it starts. Use one only on
-  a machine where you trust everything that runs. Against web pages, Prexy
-  refuses on a TCP listener:
-  - a request whose `Host` header is not a loopback address (DNS rebinding),
-    with 403;
-  - a request that carries `Origin` or any `Sec-Fetch-*` header, which only
-    browsers send, with 403, on every path and before the server is
-    contacted.
-
-On both kinds of listener Prexy serves only `GET` and `HEAD`, removes cookies
-in both directions, relays none of the server's response headers, never
-relays a redirect (the request fails with 502), and marks every HTTP response
-as inert for a browser (`X-Content-Type-Options: nosniff`, a sandboxing
-`Content-Security-Policy`, `Cross-Origin-Resource-Policy: same-origin`,
-`Cache-Control: no-store`). The protocol switch that starts a data stream
-carries only the WebSocket handshake headers.
-
-### SSH hosts, sandboxes and containers
-
-With `ssh`, `sbx` or `docker` you name the host, the sandbox or the
-container, and Prexy builds the command. For "Sandbox" above, each connection is:
-
-```sh
-sbx exec dev socat STDIO UNIX-CONNECT:/run/user/1000/rex/server.sock
-```
-
-- **What the server's machine needs:** `socat` and `rex`. Both must run as
-  the user who owns the Rex socket, which is mode `0600`.
-- **Where the two programs are:** by default Prexy runs them by name, so
-  they must be on the `PATH` that a command run through `ssh`, `sbx exec`
-  or `docker exec` gets. That `PATH` is often shorter than a terminal's; Homebrew's
-  directory, for one, is usually missing over `ssh`. Give their paths
-  otherwise:
-
-  ```toml
-  ssh = { host = "devbox", rex_path = "/opt/homebrew/bin/rex", socat_path = "/opt/homebrew/bin/socat" }
-  ```
-
-  The paths take the same characters as the socket, below.
-- **The socket:** Prexy asks for it once, with
-  `rex --autostart=false whoami --json` run the same way, and asks again
-  after a connection to it fails. The answer comes from the server, so Prexy
-  accepts only an absolute path of letters, digits and `. _ + @ - /`.
-  - Set `socket = "/run/user/1000/rex/server.sock"` to skip the question.
-    To find the path, run `rex whoami --json | grep endpoint` on the
-    server's machine.
-- **What runs:** Prexy logs the whole command each time it has found the
-  socket (`found the server's socket`), and logs the part before `socat`
-  when it starts.
-- **`ssh`:** see [SSH hosts](#ssh-hosts) below.
-- **`docker`:** `container` is a name or ID, as `docker exec` takes it.
-  Prexy runs `docker exec -i`, with `--user` if you set `user`.
-  - Set `user` to the user who runs the Rex server in the container. Without
-    it the command runs as the container's own user, which is often root,
-    and root's `rex` looks for root's server.
-  - `docker` uses Prexy's environment, so a `DOCKER_HOST` or `DOCKER_CONTEXT`
-    that is set only in your shell doesn't apply under launchd.
-
-What [Your own command](#your-own-command) says about connection cost and
-the old door applies here too.
-
-### SSH hosts
-
-`host` is what you would give `ssh`: a `Host` from `~/.ssh/config`, a host
-name or `user@host`. Don't add the host to Rex.app as `ssh://…`: Rex.app
-would then connect directly, past Prexy.
-
-- **No prompts:** Prexy runs without a terminal, so `ssh` can't ask for a
-  password, a passphrase or host-key confirmation. Set the host up in
-  `~/.ssh/config` so that it logs in without asking, and connect once by
-  hand (`ssh devbox true`) to accept the host key and unlock the key.
-- **`rex` and `socat`:** `ssh devbox which rex socat` should find both. If
-  `rex` or `socat` is not on the `PATH` on the host, set `rex_path` or
-  `socat_path`.
-- **What Prexy adds:** for each connection Prexy runs `ssh` with the options
-  below, then the host, then the bridge to the socket. They override the
-  same options in `~/.ssh/config`. Everything else, such as the port, the
-  user, the key and a jump host, comes from `~/.ssh/config`.
-
-  | Option | Why |
-  | --- | --- |
-  | `-T` | No terminal is needed. |
-  | `BatchMode=yes` | A prompt becomes an error in Prexy's log instead of a hang. |
-  | `ConnectTimeout=10` | A host that doesn't answer fails after 10 seconds. |
-  | `ControlMaster=auto`, `ControlPath=~/.prexy/ssh/%C`, `ControlPersist=10m` | One shared SSH connection. |
-
-- **The shared connection:** Rex.app opens one connection per visible
-  terminal. The first one logs in and leaves a master connection in the
-  background, and the others run over it, so opening a terminal doesn't
-  take as long as `ssh devbox` does.
-  - The master stays for 10 minutes after its last connection closes, for
-    example across a Prexy restart. To stop it by hand, run
-    `ssh -o ControlPath=~/.prexy/ssh/%C -O exit devbox`.
-  - macOS limits socket paths to 103 bytes. With a very long home directory
-    `ssh` fails with "ControlPath too long"; use a `command` upstream with
-    a shorter path then.
-- **If it doesn't connect:** Prexy's log (`~/Library/Logs/prexy.log`) shows
-  SSH's own message, such as `Permission denied (publickey)`.
-- **If new terminals open slowly:**
-  `ssh -o ControlPath=~/.prexy/ssh/%C -O check devbox` should say
-  `Master running` while Rex.app is connected. If it does, the remote login
-  shell's startup files (`.zshenv`, `.bashrc` before its non-interactive
-  check) are the likely cost, because they run for every connection.
-
-### Your own command
-
-Use `command` for a server that `ssh`, `sbx` and `docker` don't reach, or when you want
-another program than `socat` to bridge to the socket.
-
-- **No shell:** Prexy runs `command` directly, with no shell, once for every
-  connection. That means Rex.app's control connection, one data connection per
-  visible pane, and Prexy's own short checks. Closing a connection ends the
-  command's whole process group. The signal reaches only processes on this
-  machine. The bridge on the server's machine ends because its stdin
-  closes, which `socat` notices; a program that ignores its stdin would
-  stay behind there. If the command fails, Rex.app gets an HTTP 502
-  and Prexy logs the command's stderr.
-- **Socket access:** `socat` (or any program that joins stdin and stdout to the
-  socket) must run as the user who owns the Rex socket. The socket is mode
-  `0600`.
-- **Connection cost:** every new connection pays the command's start-up time,
-  so every terminal Rex.app opens pays it too. To see what one connection
-  costs, time a no-op: `time sbx exec dev true` or `time ssh devbox true`.
-  With `ssh = …`, Prexy shares one SSH connection, so only the first
-  connection pays for the login.
-- **Close the old door:** once a server is reached through a command, start
-  its Rex server without `--extra-listen …` and `--allow-anonymous`, and stop
-  publishing its port. Otherwise anything that can reach that port bypasses
-  Prexy, and gets full access.
-
-### SSH agent forwarding
-
-The `"ssh-agent"` permission forwards your SSH agent into **every session**
-of that host, including new ones, for as long as Prexy runs. `git push` and
-`ssh` in those terminals can then use your keys. Hosts without the
-permission never see your agent.
+The TOML file needs at least one `[[upstream]]` table. Each table describes
+one Rex server and its listener. Give each table a unique `name`, a unique
+`listen` address, and exactly one way to reach the server.
 
 ```toml
 [[upstream]]
 name = "Devbox"
 listen = "~/.prexy/devbox.sock"
 ssh = { host = "devbox" }
-permissions = ["session.select", "ssh-agent"]
-# ssh_agent_socket = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"   # default: SSH_AUTH_SOCK
+permissions = ["session.select"]
 ```
 
-**How it works.** For each session, Prexy runs Rex's own
-`rex forward ssh-agent -s <session>` through its own listener, and restarts it
-if it exits. It needs the `rex` CLI on the `PATH` that `prexy setup`
-recorded; without it Prexy logs an error and forwards nothing. Rex points
-`SSH_AUTH_SOCK` in each terminal of the session at the forward. Agent requests
-come back to your Mac, where your agent signs; keys never leave the Mac.
+| Key | Meaning |
+| --- | --- |
+| `name` | Name used in logs and refusal messages. |
+| `listen` | Where Rex.app connects. See [Listeners](#listeners). |
+| `ssh`, `sbx`, `docker`, `command`, `endpoint` | How Prexy reaches the Rex server. Choose one. See [Upstreams](#upstreams). |
+| `socket` | Optional remote Unix socket path for `ssh`, `sbx`, or `docker`. Prexy discovers it by default. |
+| `permissions` | Optional list containing `"session.select"`, `"ssh-agent"`, or both. An empty or omitted list grants neither. See [Permissions](../README.md#permissions). |
+| `ssh_agent_socket` | Optional local agent socket for the `ssh-agent` permission. Defaults to Prexy's `SSH_AUTH_SOCK`. See [SSH agent forwarding](#ssh-agent-forwarding). |
 
-**What Prexy checks:**
+Prexy rejects unknown keys. If you used an older configuration with
+`may_be_offline`, delete that line. Unreachable hosts no longer affect
+`session.select` on other hosts. Restart Prexy to apply file changes.
 
-- **Which forwards are allowed:** only SSH agent tunnels created through
-  Prexy, by the client that created them or took them over, on hosts with the
-  permission. A client takes a tunnel over by claiming it by name with
-  `session.own_block`, as `rex forward ssh-agent` does after a long
-  connection drop; the server saying so is not enough. Other tunnels stay
-  blocked: `rex forward -R`, tunnels created by the server, and requests
-  sent to Rex.app. A block that was created as something else never counts
-  as an agent tunnel.
-- **Hosts without the permission:** `rex forward ssh-agent` fails at once
-  with "Prexy does not permit host … to use your SSH agent".
-- **Your local agent path:** removed before it reaches the host.
-- **Starting by hand:** you can still run `rex -S Devbox forward ssh-agent`
-  yourself on a permitted host. Rex allows one forward per session and the
-  newest wins, so a hand-started forward replaces Prexy's until Prexy restarts
-  its own.
+## Listeners
 
-**Limits.** The host names its sessions, so Prexy bounds what they make your
-Mac run: at most 32 forwarders per host. Sessions beyond that wait for a
-free slot. Hosts don't share slots, so the most Prexy runs is 32 for each
-host with the permission. A host with more than 1024 sessions gets no
-automatic forwarding. [Limits](limits.md) has the rest.
+**Unix socket (recommended).** Set `listen` to a path such as
+`~/.prexy/devbox.sock`, `/absolute/path.sock`, or
+`unix:///absolute/path.sock`. Start Prexy before adding the host in Rex.app.
+Use the expanded absolute path, without a `unix://` prefix, as the Rex.app
+endpoint.
 
-**Exposure.** This is `ssh -A`, made permanent. While Prexy runs and the host
-is reachable, any process running as the host's Rex account, or as root, can
-have your agent sign: pushing or logging in as you. It can't copy your keys.
-To limit that:
+Prexy creates missing directories with mode `0700` and the socket with
+mode `0600`. Keep it in a directory only your user can write. Prexy warns
+if the parent directory is writable by others. The full path can be at
+most 103 bytes after expansion. Prexy removes the socket on a clean exit
+and replaces a stale socket left by a crash. An active listener or a
+regular file at the same path causes startup to fail.
 
-- Load keys with confirmation (`ssh-add -c` plus an askpass program, or an
-  agent that asks, such as 1Password or Secretive).
-- Or point `ssh_agent_socket` at a separate agent that holds only the keys
-  this host needs.
+**Loopback TCP.** Use a fixed port on a loopback address, for example
+`127.0.0.1:47311`, `[::1]:47311`, or `localhost:47311`. Enter the
+matching HTTP URL in Rex.app, for example `http://127.0.0.1:47311`.
+Every local user and process can connect to this listener. Prexy logs a
+warning at startup. See the [TCP listener risks](security.md#known-gaps).
+
+## Upstreams
+
+Choose one connection method per server. Each example shows the setting
+to put in an upstream table alongside `name` and `listen`.
+
+| Where Rex runs | Setting |
+| --- | --- |
+| SSH host | `ssh = { host = "devbox" }` |
+| sbx sandbox | `sbx = { sandbox = "dev" }` |
+| Docker container | `docker = { container = "web-1", user = "dev" }` |
+| Anywhere a local command can reach | `command = ["program", "arg1", "arg2"]` |
+| Unix socket or HTTP(S) address that Prexy can reach | `endpoint = "unix:///run/user/1000/rex/server.sock"` |
+
+### SSH hosts, sandboxes and containers
+
+The machine running Prexy needs `ssh`, `sbx`, or `docker` on its
+`PATH`, depending on the upstream. The remote host, sandbox, or container
+needs a running Rex server on a Unix socket and `socat` as the bridge.
+The remote command must run as the user who owns the socket.
+
+By default Prexy finds the socket by running
+`rex --autostart=false whoami --json` on the server's machine. It caches
+the path and asks again if the bridge command fails. The discovery command
+and each bridge use the non-interactive command's `PATH`. Set
+`rex_path` or `socat_path` in the upstream's inline table when that
+`PATH` doesn't include them:
+
+```toml
+ssh = { host = "devbox", rex_path = "/opt/homebrew/bin/rex", socat_path = "/opt/homebrew/bin/socat" }
+```
+
+To skip discovery, set `socket = "/run/user/1000/rex/server.sock"` in
+the upstream table. Use the path from the `endpoint` field of
+`rex --autostart=false whoami --json`, without the `unix://` prefix.
+`socket`, `rex_path`, and `socat_path` take absolute paths of up to
+255 bytes using ASCII letters, digits, and `.`, `_`, `+`, `@`, `-`,
+or `/`.
+
+- **sbx.** Use the name that `sbx exec` accepts. Verify the server using
+  `sbx exec dev rex --autostart=false whoami --json`.
+- **Docker.** Use a container name or ID. Set `user` if Rex runs as a
+  different user from the container's configured default. Verify using
+  `docker exec --user dev web-1 rex --autostart=false whoami --json`.
+  Under launchd, shell-only `DOCKER_HOST` and `DOCKER_CONTEXT` settings
+  aren't passed to Docker.
+- **SSH.** Configure a non-interactive login as described below.
+
+These transports use the server's Unix socket so you can keep Rex off
+the network. Start Rex with its Unix socket and turn off each unused
+direct route, including extra listeners and container port mappings. See
+[Using Prexy for untrusted hosts](security.md#using-prexy-for-untrusted-hosts).
+
+### SSH hosts
+
+Set `host` to a name from `~/.ssh/config`, a hostname, or `user@host`.
+Configure the user, port, key, and any jump host in SSH's configuration.
+Set `ForwardAgent no` for untrusted hosts in that configuration. Prexy's
+`ssh-agent` permission governs Rex's agent tunnel. OpenSSH agent forwarding
+uses SSH's own settings.
+
+Connect manually once with `ssh -a devbox true` to confirm the host key.
+Then check that SSH can connect with `ssh -a -o BatchMode=yes devbox true`.
+If your key requires unlocking, it must be usable from Prexy's environment,
+including when Prexy runs under launchd.
+
+Prexy disables terminal allocation (`-T`), runs SSH in `BatchMode=yes`,
+and gives it `ConnectTimeout=10`. It reuses one SSH connection with
+`ControlMaster=auto`, `ControlPath=~/.prexy/ssh/%C`, and
+`ControlPersist=10m`. The shared connection can stay open for ten minutes
+after the last use, including after Prexy stops.
+
+- To check the shared connection, run
+  `ssh -o ControlPath=~/.prexy/ssh/%C -O check devbox` while Rex.app is
+  connected. If it reports `Master running` but new panes are slow, check
+  the remote shell's non-interactive startup scripts.
+- To close it, use
+  `ssh -o ControlPath=~/.prexy/ssh/%C -O exit devbox`.
+- If SSH reports `ControlPath too long`, use a [command upstream](#your-own-command)
+  with a shorter SSH control socket path.
+
+### Your own command
+
+Use a TOML array with the executable first. Prexy runs it directly, one
+process per connection as needed, and uses its stdin and stdout for the
+connection to Rex. Keep diagnostic output on stderr. The command must
+provide a bidirectional byte stream. For a Rex socket in a Kubernetes pod:
+
+```toml
+command = [
+  "kubectl", "exec", "-i", "dev-0", "--",
+  "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock",
+]
+```
+
+When a connection closes, Prexy stops the local process group. Use a
+remote bridge that also exits when stdin closes. Command startup time
+affects each new client connection and Prexy's queries. If the command
+fails before the upstream responds, check the Prexy log for its stderr.
+
+### Direct endpoint
+
+Set `endpoint` to `unix:///absolute/path.sock`, `https://host:port`, or
+`http://host:port`. For HTTP(S), give the host and port only. Prefer a
+Unix socket where available, or HTTPS when crossing a network. Prexy
+validates HTTPS certificates against its system trust store. An
+`http://` endpoint leaves that connection unencrypted. Give Rex.app the
+address in `listen` so its requests still pass through Prexy.
+
+### SSH agent forwarding
+
+With `permissions = ["ssh-agent"]`, Prexy automatically forwards your
+agent to existing and new sessions on that upstream, subject to
+[per-host limits](limits.md). To allow session switching too, use
+`permissions = ["session.select", "ssh-agent"]`.
+
+Treat this permission like `ssh -A` for the time Prexy runs. A process
+running as the Rex server's user, or as root on that machine, can have
+your local agent sign requests, for example to log in or push as you.
+The agent retains your private keys. Use an agent that asks you to confirm
+each request, or a separate agent that holds only the keys this host
+needs.
+
+- Install the `rex` CLI on the machine running Prexy and make sure
+  Prexy's `PATH` includes it. Prexy runs `rex forward ssh-agent` through
+  its own listener for each session.
+- By default the forwarder uses the `SSH_AUTH_SOCK` that Prexy receives.
+  If that variable is set only in your shell, macOS service mode won't
+  inherit it. Set `ssh_agent_socket` to the agent's absolute path or a
+  path starting with `~/`. For example:
+
+  ```toml
+  ssh_agent_socket = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+  ```
+
+- Run `ssh-add -l` in a terminal on the upstream to verify that it sees
+  the forwarded keys. If the terminal still sees its original agent,
+  check whether its shell startup files set `SSH_AUTH_SOCK`.
+- To start a forward by hand on a permitted upstream, target Prexy's
+  listener explicitly with
+  `rex -S "unix://$HOME/.prexy/devbox.sock" forward ssh-agent -s SESSION_ID`.
+  Rex runs one forward per session and the latest one takes over. Prexy
+  may restart its automatic forwarder if it exits.
+
+See the [tunnel policy](security.md#ssh-agent-forwarding-ssh-agent) for
+the checks Prexy applies.
 
 ## Running Prexy
 
-### As a macOS service (recommended)
+### As a macOS service
 
-```sh
-prexy setup     # install the LaunchAgent and start it; again after moving the binary or config
-prexy status    # running (pid …), and where the log is
-prexy stop      # stop it until `prexy start` or the next login
-prexy start     # start it again, or restart it
-```
+| Command | Use |
+| --- | --- |
+| `prexy setup [--config PATH]` | Install and start the user LaunchAgent. Run as your logged-in user. |
+| `prexy status` | See the service state and log location. |
+| `prexy start` | Start or restart the service after editing the file or upgrading Prexy. |
+| `prexy stop` | Stop the service until the next login or `prexy start`. |
 
-- **What `setup` installs:** `~/Library/LaunchAgents/local.prexy.plist`. It
-  runs `prexy run --config <absolute path>` at login, logs to
-  `~/Library/Logs/prexy.log`, and restarts Prexy if it crashes or exits
-  with an error, as it does when one of its listeners fails.
-- **`--config`:** `setup` takes `--config PATH`, checks that the
-  configuration is valid, and prints the endpoint to give Rex.app for each
-  host.
-- **PATH:** `setup` records your current `PATH` in the LaunchAgent, because
-  launchd starts programs with a minimal one. That lets Prexy find `sbx`,
-  `ssh`, `docker` and the program of a `command`. Run `prexy setup` again if those move.
-- **Homebrew:** `setup` records the path that survives upgrades
-  (`…/opt/prexy/bin/prexy`), so after `brew upgrade prexy` a `prexy start` is
-  enough.
-- **Uninstalling:** run `prexy stop`, then delete the plist.
+The LaunchAgent at `~/Library/LaunchAgents/local.prexy.plist` starts
+Prexy at login and restarts it after an error exit. It logs stdout and
+stderr to `~/Library/Logs/prexy.log`. Setup records the executable path,
+the absolute config path, and your current `PATH`. Run setup again if
+any of those change. For Homebrew installations it records the stable
+`opt/prexy/bin/prexy` path so upgrades only require `prexy start`.
+
+To remove the service, run `prexy stop` and delete the plist. If you plan
+to reconnect directly to untrusted servers, turn off Remote Control in
+Rex.app first.
 
 ### In the foreground
 
-```sh
-prexy run --config ~/.config/prexy/config.toml     # -v for debug logs
-```
+Run `prexy run -v` on macOS or Linux. Prexy writes logs to stderr.
+Use `--config PATH` for a custom file and Ctrl+C to stop it. Start it
+again to apply configuration changes. On Linux, run `prexy run` under
+your service manager for automatic startup.
 
-On Linux, run this under your init system.
+A restart drops active connections. Rex.app will see the host disconnect
+and has to reconnect when Prexy comes back.
 
-### Stopping and restarting
+## Troubleshooting
 
-When Prexy stops, it drops every client and server connection without a
-WebSocket close frame, and waits up to 5 seconds for them to end. The server
-then keeps the client's state for a reconnect, and Rex.app sees a lost
-connection, as it would if Prexy had crashed.
+| Symptom | What to check |
+| --- | --- |
+| The socket is missing or Rex.app won't add it | Start Prexy and look for a `listening` line for that upstream. In service mode check `prexy status` and `~/Library/Logs/prexy.log`. Use the expanded absolute socket path in Rex.app. |
+| The socket exists but the host won't connect | A running listener can still have an unreachable upstream. Look for `asking for the server's socket` or `upstream request failed` in the log. Check the upstream command with the same user and environment as Prexy. |
+| It works in the foreground but fails as a service | Check the `PATH` saved by `prexy setup` and any shell-only settings your transport or agent uses. Rerun setup if the executable, config path, or `PATH` changed. |
+| `no common API revision` | Run `rex version` on the server and check Rex.app's version. Both must support API revision 31 for this Prexy version. |
+| The host connects but `session.select` fails | Verify the permission and the global Remote Control switch. Use the full session ID from `rex ls --short=false` on the requesting server. Check the refusal reason in the log. If Prexy can't list the sessions within two seconds, check how long the upstream takes to connect. |
+| TCP listener returns 403 | Check the log's `refused a request` reason. Use a Unix socket if Rex.app sends browser headers on TCP. |

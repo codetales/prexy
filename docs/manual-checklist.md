@@ -1,10 +1,10 @@
 # Manual checklist with Rex.app
 
-This list is for whoever maintains Prexy, not for its users. The automated
-tests use a Go stand-in for Rex.app, so what the real app does has to be
-checked by hand. Run the list once with the real app, and again after
-upgrading Rex. Run Prexy with `-v` and keep its log
-open.
+Use this maintainer checklist with the real Rex.app before release and
+after upgrading Rex. The automated tests use a Go stand-in for the app.
+Run Prexy in the foreground with `prexy run -v` for debug logs. Use the
+LaunchAgent for the service-specific checks and stop the foreground process
+first so that it releases the listener.
 
 Setup: one disposable remote server (call it `sandbox`) behind Prexy, with a
 Unix-socket listener:
@@ -17,13 +17,14 @@ ssh = { host = "sandbox" }
 permissions = ["session.select"]
 ```
 
-Add it to Rex.app with the socket's absolute path as the endpoint. Rex.app's
-Remote Control should be **on**. In a terminal on the sandbox, `rex clients`
-shows Rex.app's client ID; use it as `APP` below.
+Add it to Rex.app with the socket's absolute path as the endpoint and
+enable Remote Control. Create two sessions on the sandbox. In a terminal
+there, use `rex client ls --short=false` to find Rex.app's client ID and
+`rex ls --short=false` to find the full session IDs. In the commands
+below, substitute the client ID for `APP`.
 
-Items marked **(new)** cover behaviour that has not yet been tried with the
-real Rex.app. Record each result in [security.md](security.md), under
-"Observed with Rex.app", with the date and the versions of Rex.app and Prexy.
+Record each result with the date and the versions of Rex.app, the Rex
+server, and Prexy. See [Rex.app observations and remaining checks](security.md#observed-with-rexapp-100-2026-12-15).
 
 ## Basic compatibility
 
@@ -31,13 +32,14 @@ real Rex.app. Record each result in [security.md](security.md), under
    typing, scrolling, copy and paste, and resizing all work as they do
    directly, and keybindings behave normally.
 2. **Reconnecting.** Sleep the Mac or cut the network for under 60 s. Rex.app
-   resumes the same client: `rex clients` on the sandbox shows the same ID.
+   resumes the same client ID in `rex client ls --short=false`.
 
 ## Allowed action
 
-3. **Selecting a session.** `rex -C APP do session.select session_id=<a sandbox session>`
-   switches Rex.app to that session. Prexy logs `allowed client action`.
-   Record whether Rex.app knew which server the session belonged to.
+3. **Selecting a session.** Run
+   `rex -C 'APP' do session.select session_id='SANDBOX_SESSION_ID'` for
+   the session that isn't focused. Rex.app switches to that session and
+   Prexy logs `allowed client action`.
 
 ## Refusals
 
@@ -47,21 +49,24 @@ real Rex.app. Record each result in [security.md](security.md), under
 5. **Rex.app's own refusal text.** Turn Remote Control **off** and repeat
    step 3. Prexy allows the request, so the refusal printed comes from Rex.app
    itself. Record its text and code. Turn Remote Control back on.
-6. **Other host's session.** `rex -C APP do session.select session_id=<a session on your Mac or another host>`
+6. **Other host's session.** Run step 3 with a session ID from your Mac
+   or another host that the sandbox doesn't list. Check that the request
    is refused.
 
-## Things Rex.app is believed to allow with Remote Control off
+## Features to check with Remote Control off
 
 7. **Server keybindings.** Add `rex.bind("ctrl+shift+u", "client.url.open", { url = "https://example.com" })`
-   to the sandbox's `init.lua` and run `rex server reload`. Does pressing the
+   to the sandbox's `init.lua` and run `rex config reload`. Does pressing the
    key with Remote Control off open the URL? Does it with it on?
 8. **Queued actions.** Add an action that calls
    `rex.client.queue("client.url.open", { url = "https://example.com" })` and
-   bind it to a key. Pressing the key opens nothing, and Prexy logs
-   `removed queued client action`.
+   bind it to a key. Pressing the key should open nothing. If Rex.app
+   invokes the sandbox action, look for `removed queued client action`
+   in Prexy's log. Record whether the action was invoked.
 9. **Prompts.** Add an action calling `rex.ui.input{ title = "test" }`. Running
-   it from the sandbox with `rex do <action>` shows a dialog in Rex.app. Is the
-   dialog marked as coming from the remote host?
+   it from the sandbox with `rex do` may show a dialog in Rex.app. Record
+   whether the app shows it, answers automatically, or gives an error.
+   If it shows a dialog, check whether it identifies the remote host.
 10. **Clipboard (OSC 52).** On the sandbox, run
     `printf '\e]52;c;%s\a' "$(printf hello | base64)"`. Does the Mac clipboard
     change?
@@ -77,13 +82,15 @@ real Rex.app. Record each result in [security.md](security.md), under
     to a key. Pressing the key logs
     `stripped cross-server fields from client.action` if Rex.app sends
     `servers`.
-14. **Reverse forwards.** `rex forward -R` from the sandbox fails, and Prexy
-    logs `dropped event` with `connection_requested` in the event name.
+14. **Reverse forwards.** From the machine running Prexy, target Prexy's
+    listener with `rex forward new -R` and try to use the forward.
+    Check that the connection fails and that Prexy logs a dropped
+    `connection_requested` event.
 15. **Unexpected traffic.** Scan Prexy's log for `dropped unknown message`,
     `dropped malformed message` or `dropped event` lines you didn't cause.
     They point to protocol traffic the allow lists don't know about.
 
-## Rebuilt messages and the HTTP edge (new)
+## Rebuilt messages and the HTTP edge
 
 16. **Rebuilt welcome and envelopes.** Prexy now sends Rex.app a welcome with
     only the revision-31 fields it knows, and envelopes with only `type`,
@@ -99,7 +106,7 @@ real Rex.app. Record each result in [security.md](security.md), under
     `Sec-Fetch-*` header. Run `nc -l 127.0.0.1 47399`, add a host with the
     endpoint `http://127.0.0.1:47399` in Rex.app, and read the request
     headers `nc` prints. Remove the host afterwards.
-    - If none of them is sent, TCP listeners work with Rex.app.
+    - If none of them is sent, continue to step 19 to test connectivity.
     - If one is sent, Prexy answers Rex.app with 403 on a TCP listener, and
       only Unix sockets work. Record which header. Prexy's log names it
       too, in a `refused a request` line with `status=403`.
@@ -109,23 +116,23 @@ real Rex.app. Record each result in [security.md](security.md), under
     `a TCP listener accepts every local user and process` at startup. Does
     Rex.app connect? This confirms step 18. Remove the upstream afterwards.
 
-## Stopping and restarting (new)
+## Stopping and restarting
 
 20. **Restart with Rex.app connected.** Run `prexy start` (or stop and start
     `prexy run`). Prexy drops its connections without a close frame. Rex.app
     should show the host as disconnected, reconnect by itself once Prexy is
-    back, and resume the same client: `rex clients` on the sandbox shows the
-    same ID, and running programs are untouched.
+    back, and resume the same client ID in `rex client ls --short=false`.
+    Check that programs already running are still there.
 21. **Stop.** After `prexy stop`, Prexy's log has no
     `connections were still open when Prexy stopped` line.
 
-## Other hosts (new)
+## Other hosts
 
 Add a second proxied host, `other`, with `permissions = ["session.select"]`.
 
-22. **Another proxied host's session.** On the sandbox,
-    `rex -C APP do session.select session_id=<a session on other>` is
-    refused, with "that session is not a session of host "sandbox"".
+22. **Another proxied host's session.** On the sandbox, repeat step 3 with
+    a session ID from `other`. Check for a refusal saying that the session
+    is missing from the sandbox's session list.
 23. **A host that is off.** Stop `other`'s Rex server, or make it
     unreachable. Repeat step 3. It still succeeds: one host being off does
     not hold up the others.
@@ -133,7 +140,7 @@ Add a second proxied host, `other`, with `permissions = ["session.select"]`.
     to an upstream and run `prexy setup`. It stops with an error that says
     the key is no longer used.
 
-## Limits (new)
+## Limits
 
 25. **Request concurrency.** Use Rex.app heavily for a while, with many
     sessions and panes. Prexy's log must not show
@@ -149,7 +156,7 @@ Add a second proxied host, `other`, with `permissions = ["session.select"]`.
       same number of waiting sessions get it.
     - Rex.app stays responsive throughout.
 
-## Installation (new)
+## Installation
 
 27. **Homebrew.** On a Mac: `brew install codetales/tap/prexy`, write the
     configuration, and run `prexy setup`. The `program:` line it prints
@@ -159,7 +166,7 @@ Add a second proxied host, `other`, with `permissions = ["session.select"]`.
     says `running`, and the `listening` lines in the log are new. Rex.app
     reconnects as in step 20.
 
-## Needs a misbehaving server (new)
+## Needs a test server
 
 A real Rex server doesn't produce these, so they need a stub upstream that
 sends the message by hand. The tests in
@@ -182,7 +189,7 @@ reacts, not whether Prexy does its part, which the automated tests cover.
     request can be lower than the exact value. Does Rex.app's view stay
     correct?
 
-## Time limits, decision limit and tunnels (new)
+## Time limits, decision limit and tunnels
 
 34. **Control handshake.** Prexy contacts the server only for a WebSocket
     handshake of version 13 that offers `rex.control.v1`. Step 1 passing is
@@ -194,10 +201,10 @@ reacts, not whether Prexy does its part, which the automated tests cover.
     has 2 seconds to list its sessions. If Prexy refuses with "could not
     list the sessions" or "ran out of time", record how long
     `time ssh devbox true` takes.
-36. **Decision limit.** On the sandbox, run step 3's command 40 times in a
-    loop. The first 32 are performed. The rest are refused with "asked for
-    too many actions in a short time" until a second has passed for each.
-    Does ordinary use ever get near that?
+36. **Decision limit.** On the sandbox, send a short burst of more than
+    32 requests from step 3. Look for "asked for too many actions in a
+    short time" during the burst. The budget replenishes by one request
+    per second, so the count depends on how quickly requests arrive.
 37. **Agent forward after a long drop.** With `ssh-agent` on the sandbox and
     a session open, cut the connection to the sandbox for more than 60 s,
     then restore it. Prexy logs `SSH agent forward taken over`, and

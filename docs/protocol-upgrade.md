@@ -98,6 +98,8 @@ in front of you while you do.
 
 ## 7. Documents
 
-- [ ] The revision in [security.md](security.md) (threat model, invariants,
-      known gaps).
+- [ ] Update the revision in the [README](../README.md),
+      [configuration reference](configuration.md#troubleshooting),
+      [design overview](how-it-works.md#how-messages-are-read), and
+      [security model](security.md).
 - [ ] This file, if a step was missing.

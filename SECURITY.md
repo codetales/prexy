@@ -2,10 +2,8 @@
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately through GitHub: open the
-[Security tab](https://github.com/codetales/prexy/security) of
-`codetales/prexy` and choose **Report a vulnerability**. Please don't open a
-public issue or pull request for a vulnerability.
+Report vulnerabilities using GitHub's private reporting form.
+[Report a vulnerability](https://github.com/codetales/prexy/security/advisories/new)
 
 A useful report says:
 
@@ -44,8 +42,8 @@ In scope:
 Out of scope:
 
 - The accepted risks and known gaps that docs/security.md lists. Among
-  them: any local user or process can connect to a TCP listener, and a host
-  can block `session.select` on your other hosts.
+  them are access to a TCP listener by local processes and the limits of
+  checking a session ID against the requesting server's own session list.
 - What a permission grants once you have given it to a host.
 - Vulnerabilities in Rex itself, the client or the server. Report those to
   Rex's developers.

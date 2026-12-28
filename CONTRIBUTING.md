@@ -17,8 +17,10 @@ mise run release-snapshot   # all release archives and the formula, in dist/
 ```
 
 The integration tests start real Rex servers. They need the `rex` binary on
-`PATH`, or its path in `PREXY_TEST_REX`, and are skipped without it. CI runs
-them on Linux.
+`PATH`, or its path in `PREXY_TEST_REX`, and are skipped without it. The
+command, sbx, and Docker integration tests also need `socat`. The sbx and
+Docker tests use stand-ins for those CLIs. CI runs Rex integration tests
+on Linux.
 
 Before you open a pull request, run `mise run lint` and `mise run test`.
 
@@ -56,10 +58,23 @@ Go fuzzes one target per run. If it finds a failing input, it writes it to
 
 ## Releasing
 
-1. Tag the commit on `main`: `git tag v1.2.3 && git push origin v1.2.3`.
-2. The Release workflow runs the CI jobs, publishes the archives with
-   GoReleaser, attests them, and pushes `Formula/prexy.rb` to
-   `codetales/homebrew-tap`.
+1. Run `mise run release-check` and `mise run release-snapshot` on the
+   release commit. Check the archive contents and run
+   `ruby -c dist/prexy.rb` to validate the generated formula.
+2. Enable private vulnerability reporting for `codetales/prexy` in the
+   repository settings so the reporting link in [SECURITY.md](SECURITY.md)
+   works. For a stable release, add the `HOMEBREW_TAP_TOKEN` Actions
+   secret with Contents read and write access to `codetales/homebrew-tap`.
+3. Tag the release commit on `main` and push that tag. For example,
+   use `git tag v1.2.3` followed by `git push origin v1.2.3`.
+4. Check the Release workflow and the published archives. GoReleaser
+   publishes after CI passes, then the workflow attests the archives
+   and updates `Formula/prexy.rb` in `codetales/homebrew-tap`. A tag like
+   `v1.2.3-rc.1` publishes a GitHub prerelease and skips the tap update.
+5. For a stable release, try the Homebrew install and run `prexy version`
+   to check that it reports the expected release. Run the installation
+   and compatibility checks on a Mac with
+   [the Rex.app checklist](docs/manual-checklist.md).
 
 The formula comes from `packaging/homebrew/prexy.rb`. Edit it there, not in
 the tap.

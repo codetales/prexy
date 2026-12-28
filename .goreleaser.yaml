@@ -36,6 +36,8 @@ archives:
     files:
       - LICENSE
       - README.md
+      - SECURITY.md
+      - docs/*.md
 
 checksum:
   # The release workflow attests the files listed here and renders the

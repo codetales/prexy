@@ -1,8 +1,24 @@
 # Security model
 
-This document says what Prexy protects against, what it lets through on
-purpose, what it is known not to cover, and which rules its authorization
-code must keep. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+For deployment, start with [Using Prexy for untrusted hosts](#using-prexy-for-untrusted-hosts)
+and [Known gaps](#known-gaps). If you're deciding whether to grant access to
+your agent, see [SSH agent forwarding](#ssh-agent-forwarding-ssh-agent).
+For code changes, see the [authorization invariants](#authorization-invariants).
+To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## Using Prexy for untrusted hosts
+
+Remote Control is global in Rex.app. Before enabling it, make sure every
+untrusted server you connect to goes through Prexy. Remove direct host
+entries and disconnect any active direct connections. For an SSH, sandbox,
+or container upstream, keep the Rex server on its Unix socket. Remove
+unused network listeners and published ports. A client that connects to
+the server through a direct route is outside Prexy's policy.
+
+Use a Unix socket in a directory only your local user can write. A TCP
+listener lets every local process reach the upstream through Prexy. For
+SSH upstreams, disable OpenSSH's own agent forwarding to untrusted hosts.
+[Listeners](configuration.md#listeners) · [SSH hosts](configuration.md#ssh-hosts)
 
 ## Threat model
 
@@ -24,9 +40,11 @@ stricter in three places:
 - cross-server calls,
 - tunnels.
 
-Protocol facts come from the server's `/llms.txt` (Rex 1.0.1, API revision 31)
-and from experiments against isolated servers. Rex.app's behaviour is inferred
-from documentation; [manual-checklist.md](manual-checklist.md) confirms it.
+Protocol facts come from the server's `/llms.txt` (Rex 1.0.1, API revision
+31) and experiments against isolated servers. The
+[Rex.app observations](#observed-with-rexapp-100-2026-12-15) and
+[remaining checks](#not-yet-verified-against-rexapp) distinguish what was
+seen in the app from what the automated tests cover.
 
 ## Handled by Prexy
 
@@ -37,15 +55,15 @@ from documentation; [manual-checklist.md](manual-checklist.md) confirms it.
 | `client_call_requested` | A Lua action makes your client call any method on another server you're connected to. | Refused. `servers`/`server` are stripped from `client.action`, so the server never learns of other servers. |
 | Tunnel `connection_requested` | Makes your client open local connections, for reverse forwards and ssh-agent forwarding. Block ownership can be steered to your client. | Dropped, except on hosts with `"ssh-agent"`, for SSH agent tunnels the requesting client created through Prexy or took over, addressed to that client. Taking over needs the client's own `session.own_block` for that tunnel, not only the server's `block_owner_changed`. A block created through Prexy as something else is never an agent tunnel, whatever ID the server answers with. Reverse forwards stay blocked. |
 | `carriers` in the welcome | Points the client at another port (QUIC) that bypasses Prexy. | The welcome is rebuilt from the revision-31 fields without `carriers` and `features`. Unknown fields are not copied. |
-| Unknown message, event, session-event and block-event types | New client-execution mechanisms. | Dropped (fail closed). Nothing is forwarded before a valid welcome at revision 31, so the server only sends revision-31 shapes. |
+| Unknown message, event, session-event and block-event types | New client-execution mechanisms. | Dropped (fail closed). Prexy requires a valid welcome that declares API revision 31 and applies its revision-31 filters to subsequent messages. |
 | Ambiguous JSON | The server passes `client.perform` arguments on byte for byte, so any process on it can send a key twice, or in another case. A client that reads the first key where Prexy read the last would act on a value Prexy never checked. | Every message from the server is read strictly: a repeated key at any depth, or a key that differs only in case from a field Prexy reads, makes the message unreadable. Unreadable requests are refused with `bad_request`, unreadable responses are replaced by a local error, the rest is dropped. |
 | Cross-host confusion | Session IDs don't say which server they belong to, so server A could name server B's session. | The session must be in the requester's own list, fetched for the decision. A server that lists another server's session ID as its own is not caught: see [Known gaps](#known-gaps). |
 | Stalling | A server could hold back its answers to Prexy's queries, or never finish closing Prexy's query connection, to hold a decision open. | The requester has 2 seconds to list its sessions, out of the decision's 5. A decision that is out of time is refused. Prexy never waits for a server to finish closing one of its own connections. |
 | Unsolicited and repeated responses | A response the client isn't waiting for, or a second answer to one request, could be taken for the result of another. | A response is delivered only to a waiting request, once. A request id the client reuses while it waits closes the connection. |
 | Sequence numbers | Dropped events would show as gaps, and a forged `seq` could make the client skip an event. | Prexy numbers the events it delivers itself. A server `seq` that doesn't rise closes the connection. A response's `seq` is translated, and is never too high. |
 | Redirects | A redirect could point Prexy, or the client, at a destination the server chose, such as a service only reachable from your Mac. | Never followed on control connections, never relayed on the other paths (502). |
-| Requests from web pages | A browser page could open a connection to `127.0.0.1`, and server-controlled content could run under Prexy's loopback origin. | On TCP listeners Prexy rejects non-loopback `Host` headers (DNS rebinding) and any request with `Origin` or a `Sec-Fetch-*` header, on every path, before contacting the server. Only `/api/control`, `/api/data`, `/api/help` and `/llms.txt` are served, and `/api/control` only as a WebSocket handshake for the control protocol: anything else is answered without contacting the server. Each refusal is logged with its reason, rate-limited. No server header is relayed, the content type is Prexy's, cookies are removed in both directions, and every response is marked inert (`nosniff`, a sandboxing CSP, `Cross-Origin-Resource-Policy: same-origin`, `no-store`). Unix-socket listeners can't be reached by a browser. |
-| Resource use | The server decides how many messages, sessions, IDs and tunnels Prexy sees, and so how much it stores, logs and runs. | Everything a server can grow is bounded; [limits.md](limits.md) lists the bounds. That includes the decisions a server can ask for (32 at once, then one per second), the messages on Prexy's own connections (1 MiB), and every log line a server can cause. Reaching a bound refuses, drops or closes. |
+| Requests from web pages | A browser page could open a connection to `127.0.0.1`, and server-controlled content could run under Prexy's loopback origin. | On TCP listeners Prexy rejects non-loopback `Host` headers and requests with `Origin` or any of four `Sec-Fetch-*` headers before contacting the server. It serves only `/api/control`, `/api/data`, `/api/help`, and `/llms.txt`. Prexy checks the WebSocket handshake on `/api/control`, strips cookies in both directions, and sets content types and restrictive browser response headers. From the upstream response it keeps only `Content-Length` or the handshake headers for an `/api/data` upgrade. |
+| Resource use | The server decides how many messages, sessions, IDs and tunnels Prexy sees, and so how much it stores, logs and runs. | [Limits](limits.md) lists the bounds on message sizes, tracked IDs, decisions, forwarder processes and log rates. Reaching a bound refuses, drops or closes. |
 | Shutdown | A stopped Prexy that left relayed connections open would leave a path with nothing checking it. | Stopping drops every client and server connection, without a close frame, and waits up to 5 seconds for them. A listener that fails stops Prexy the same way, and Prexy exits with an error so that launchd starts it again. |
 | Local socket | A Unix socket that is open to other users for a moment after it is created, or whose mode is changed through a link, lets another local user in. | The socket is created with mode 0600, under a file mode creation mask, and its mode is checked without following links. Prexy warns if other users can write to the socket's directory. |
 
@@ -82,11 +100,11 @@ change to the relay, has to keep them. Each names where it lives.
 7. **A host's time is bounded.** The requester has 2 seconds to list its
    sessions. Prexy never waits for a host to finish closing one of Prexy's
    own connections.
-8. **Decisions are rationed.** A host gets 32 decisions that ask it at
-   once, and one more per second. Past that, and past the first 16
-   actions queued in one `client.action` result, Prexy refuses or removes
-   without asking. Nothing is cached to save queries: a decision that is
-   made asks the host anew.
+8. **Decisions are rationed.** A host gets a burst of 32 decisions that ask
+   it, and the budget replenishes by one per second. Prexy refuses requests
+   past the budget and drops queued actions past the first 16 in one
+   `client.action` result. Each decision that needs a lookup queries the
+   host again.
 
 ### Reading and rebuilding
 
@@ -162,10 +180,10 @@ change to the relay, has to keep them. Each names where it lives.
     case variant. Add seeds to the fuzz targets in
     `internal/proxy/fuzz_test.go`.
 
-## Passed through, like Rex.app with Remote Control off
+## Traffic that still reaches Rex.app
 
-Each of these is a known risk, accepted for now. Rex.app with Remote Control
-off is believed to allow all of them.
+Prexy passes the following traffic. How Rex.app acts on it depends on the
+app's version and settings. See the [Rex.app observations](#observed-with-rexapp-100-2026-12-15).
 
 1. **Key bindings from the server's `init.lua`.** `client.keymap` returns the
    server's merged bindings, which can bind any key to any client action with
@@ -204,9 +222,7 @@ off is believed to allow all of them.
 5. **Host lists (`hosts_changed`, `hosts.list`).** A server can declare hosts,
    including `ssh://-oProxyCommand=…` endpoints. Rex.app reads hosts from its
    home server (your Mac), so remote lists shouldn't be used.
-6. **`rex open FILE` downloads.** These arrive as `client.url.open`, so Prexy
-   refuses them. Rex.app-initiated downloads and uploads still work.
-7. **The contents of allowed events and ordinary results.** Prexy checks
+6. **The contents of allowed events and ordinary results.** Prexy checks
    their type and that no key repeats, not their fields.
 
 ## SSH agent forwarding (`"ssh-agent"`)
@@ -247,13 +263,10 @@ off is believed to allow all of them.
 - **No typing guard.** An allowed `session.select` can switch your view while
   you're typing. Prexy only sees input sent to proxied servers, so a guard
   would be partial.
-- **Hosts that bypass Prexy aren't protected.** Rex.app's Remote Control switch
-  is global, so a host reached directly gets full remote control. With an
-  `ssh`, `sbx`, `docker` or `command` upstream, the Rex server listens
-  only on its Unix socket, and nothing on the network can reach it. This
-  holds only once its `--extra-listen`/`--allow-anonymous` listener and any
-  published port are gone. Processes inside the sandbox can still use the
-  socket; they are the untrusted side either way.
+- **Direct connections bypass Prexy.** Its policy applies only to clients
+  connected through a Prexy listener. Processes on the upstream that can
+  access Rex can still use its socket. See
+  [Using Prexy for untrusted hosts](#using-prexy-for-untrusted-hosts).
 - **An `ssh`, `sbx` or `docker` host names its own socket.** Prexy asks the `rex` on
   the host for the socket and puts the answer into the command it runs for
   each connection. It accepts only an absolute path of letters, digits and
@@ -269,12 +282,10 @@ off is believed to allow all of them.
   session list as the host's word and does not ask the other hosts. A host
   with `session.select` that learns the ID of a session on another server,
   proxied or not, can list it and ask to select it, and Prexy allows the
-  request. Two things stand against that: session IDs are unguessable
-  (UUIDv7), and Rex.app is expected to route `session.select` to the server
-  whose connection asked, where the session doesn't exist; checklist item 3
-  verifies this. Until 2026-12 Prexy also asked every other configured
-  host; that check was removed because one host being off, or misbehaving,
-  blocked `session.select` on all the others.
+  request. Prexy assumes the session ID is hard to discover without access
+  to the other server. Whether Rex.app constrains selection to the
+  requesting connection in this case is unverified. Asking only the
+  requesting server lets selection work while other hosts are offline.
 - **Your local server's sessions aren't known to Prexy.** The same holds
   for them as for another proxied host's.
 - **TCP listeners accept every local user and process.** Prexy warns about
@@ -301,10 +312,10 @@ off is believed to allow all of them.
   blocks ago, are not known to Prexy as "not an agent tunnel".
 - **A host can make Prexy query it.** Each decision on a permitted
   action connects to the host that asked. A host with `session.select` can
-  cause 32 such decisions at once and one per second after, each a few
-  processes if it is an `ssh`, `sbx`, `docker` or `command` upstream. A
-  host that stalls can also hold each of its own decisions for up to 5
-  seconds.
+  trigger a burst of 32 decisions and one additional decision per second.
+  Each decision can start a few processes for an `ssh`, `sbx`, `docker`
+  or `command` upstream. A host that stalls can also hold each of its own
+  decisions for up to 5 seconds.
 - **Log lines can be left out.** A host that floods Prexy with refused
   requests gets 60 lines at once and then one per 10 seconds. The lines left
   out are counted, not shown. Allowed actions have their own budget, so a
@@ -319,12 +330,11 @@ off is believed to allow all of them.
 
 ## Observed with Rex.app 1.0.0 (2026-12-15)
 
-These results come from a live session with Rex.app behind Prexy, with
-Remote Control on and an sbx sandbox as the upstream. **They predate the hardening in
-the first public release**: at the time Prexy forwarded allowed messages as
-the server sent them and did not yet check the welcome. What they say about
-Rex.app still stands. What the hardening changed for Rex.app is listed in
-the next section.
+These results come from a live session with Rex.app behind an earlier
+Prexy build, with Remote Control on and an sbx sandbox as the upstream.
+That build predated strict message rebuilding and welcome verification.
+See [remaining checks](#not-yet-verified-against-rexapp) for the current
+release's compatibility work.
 
 - **Direct requests:**
   - `client.url.open`, `rex open`, `client.tab.new` and
@@ -349,15 +359,17 @@ the next section.
   points to Rex.app or macOS settings, since Prexy passes them through.
 - **Still unverified then, and now:**
   - forged `url_clicked` events;
-  - a `session.select` from one proxied host naming another proxied host's
-    session (covered only by the integration tests);
+  - how Rex.app routes an allowed `session.select` when the requesting
+    server reports a session that also exists on another host. Integration
+    tests cover Prexy's decision on a request for a session missing from
+    the requesting server's list;
   - reconnecting after sleep.
 
 ## Not yet verified against Rex.app
 
 The automated tests run against a real Rex server (1.0.1) and a Go stand-in
-for the client. The behaviours below are new in the first public release and
-have not been tried with the real Rex.app.
+for the client. The behaviours below still need a check with the real
+Rex.app.
 [manual-checklist.md](manual-checklist.md) has a check for each.
 
 - **The `ssh`, `sbx` and `docker` upstreams.** They were tried on Linux

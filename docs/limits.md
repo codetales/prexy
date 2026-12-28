@@ -1,15 +1,14 @@
 # Limits
 
-This is a reference for anyone reviewing Prexy's security or wondering why
-a request was refused. You don't need it to use Prexy.
+Use this reference to check whether a refusal, a missing forwarder, or
+a dropped connection is due to a Prexy limit.
 
 A hostile server decides how many messages, sessions and IDs Prexy sees.
 These bounds keep it from deciding how much memory, log space and how many
 processes Prexy uses. Reaching a limit never allows anything: the result is a
 refusal, a drop or a closed connection.
 
-The numbers are Prexy's own, not Rex's. Each is a constant in the code, set
-well above what ordinary use needs, and none can be configured.
+These limits are fixed in Prexy. Rex also has its own limits.
 
 | What | Limit | At the limit |
 | --- | --- | --- |
@@ -21,7 +20,7 @@ well above what ordinary use needs, and none can be configured.
 | IDs in one answer to Prexy's own queries (sessions, windows, blocks) | 1024 | The answer is refused whole, and with it the `session.select` that needed it. |
 | Time for the requesting host to list its sessions | 2 seconds | The request is refused. |
 | Time for one authorization, queries included | 5 seconds | The request is refused. |
-| Authorizations that ask the requesting host, per host | 32 at once, then 1 per second | The request is refused, and the host is not asked. |
+| Authorizations that ask the requesting host, per host | Burst of 32, replenished at 1 per second | The request is refused without querying the host. |
 | Queued actions checked in one `client.action` result | 16 | The rest are removed. |
 | Log lines a host can cause about dropped or refused messages | 60 at once, then 1 per 10 seconds | Lines are left out and counted. Separate limits of the same size apply to lines about allowed actions, about SSH agent forwarders starting and exiting, and about HTTP requests that Prexy refused or the host failed. |
 | SSH agent forwarders | 32 per host | Further sessions wait; Prexy retries every 5 seconds. |
@@ -36,7 +35,7 @@ well above what ordinary use needs, and none can be configured.
 | Questions for the socket in flight, per host | 1 | Connections that need the answer wait for the same question. |
 | Stopping | 5 seconds | Prexy exits and logs that connections were still open. |
 
-Two more behaviours follow from these:
+Related cases:
 
 - A session list or session event for SSH agent forwarding that is malformed,
   has an invalid or repeated ID, or lists more than 1024 sessions changes
