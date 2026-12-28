@@ -119,11 +119,13 @@ checked off its list of open checks.
 
 ## Stopping and restarting
 
-20. **Restart with Rex.app connected.** Run `prexy start` (or stop and start
-    `prexy run`). Prexy drops its connections without a close frame. Rex.app
-    should show the host as disconnected, reconnect by itself once Prexy is
-    back, and resume the same client ID in `rex client ls --short=false`.
-    Check that programs already running are still there.
+20. **Restart with Rex.app connected.** Run `prexy reload` (or stop and
+    start `prexy run`). Prexy drops its connections without a close frame.
+    Rex.app should show the host as disconnected, reconnect by itself once
+    Prexy is back, and resume the same client ID in
+    `rex client ls --short=false`. Check that programs already running are
+    still there. Then put a mistake in the configuration and run
+    `prexy reload` again: it prints the error, and Rex.app stays connected.
 21. **Stop.** After `prexy stop`, Prexy's log has no
     `connections were still open when Prexy stopped` line.
 

@@ -133,6 +133,60 @@ func Install(a Agent) (plist string, err error) {
 	return plist, err
 }
 
+// Config returns the configuration path that `prexy setup` recorded in the
+// LaunchAgent, which is the file the service reads when it starts.
+func Config() (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", ErrNotMacOS
+	}
+	plist, _, err := Paths()
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(plist)
+	if err != nil {
+		return "", fmt.Errorf("Prexy is not set up as a service (%s missing): run `prexy setup` first", plist)
+	}
+	path, err := configFromPlist(data)
+	if err != nil {
+		return "", fmt.Errorf("%s: %v: run `prexy setup` again", plist, err)
+	}
+	return path, nil
+}
+
+// configFromPlist returns the argument after --config in a plist that
+// Agent.Plist wrote.
+func configFromPlist(data []byte) (string, error) {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	d.Entity = xml.HTMLEntity
+	var inString, next bool
+	var text strings.Builder
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return "", errors.New("it has no --config argument")
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			inString = t.Name.Local == "string"
+			text.Reset()
+		case xml.CharData:
+			if inString {
+				text.Write(t)
+			}
+		case xml.EndElement:
+			if t.Name.Local != "string" {
+				continue
+			}
+			inString = false
+			if next {
+				return text.String(), nil
+			}
+			next = text.String() == "--config"
+		}
+	}
+}
+
 // Start loads the installed agent, or restarts it if it is loaded.
 func Start() error {
 	if runtime.GOOS != "darwin" {

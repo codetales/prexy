@@ -25,6 +25,12 @@ func TestPlistIsWellFormed(t *testing.T) {
 			t.Errorf("plist lacks %q", want)
 		}
 	}
+	if got, err := configFromPlist(p); err != nil || got != a.Config {
+		t.Errorf("configFromPlist = %q, %v; want %q", got, err, a.Config)
+	}
+	if _, err := configFromPlist([]byte("<plist><dict/></plist>")); err == nil {
+		t.Error("configFromPlist accepted a plist without --config")
+	}
 }
 
 func TestDescribe(t *testing.T) {

@@ -249,11 +249,12 @@ Prexy applies to agent tunnels.
 | --- | --- |
 | `prexy run [--config PATH] [-v]` | Run in the foreground. `-v` adds debug messages. `prexy` without a command does the same. |
 | `prexy setup [--config PATH]` | Install and start the macOS LaunchAgent. Run as your logged-in user. |
-| `prexy start` | Start the service, or restart it after editing the file or upgrading Prexy. |
+| `prexy start` | Start the service, or restart it after upgrading Prexy. |
+| `prexy reload` | Check the configuration file, then restart the service to apply it. With a mistake in the file, it prints the error and leaves the running Prexy alone. |
 | `prexy stop` | Stop the service until the next login or `prexy start`. |
 | `prexy status` | Show the service state and the log path. |
 | `prexy version` | Print the version, commit and Go version. `prexy --version` does the same. |
-| `prexy help` | Print the commands and the default configuration path. |
+| `prexy help` | Print the commands and the default configuration path. `prexy --help` does the same. |
 
 A restart drops active connections. Rex.app sees the host disconnect and
 reconnects when Prexy comes back.
@@ -284,10 +285,9 @@ configuration changes.
 
 macOS is the platform Prexy is used and tested on, with Rex.app as the
 client. The Linux builds are for Rex clients on other platforms as they
-ship. `prexy setup`, `start`, `stop` and `status` work only on macOS. On
-Linux, run `prexy run` under your service manager. A systemd user unit,
-saved as
-`~/.config/systemd/user/prexy.service`:
+ship. `prexy setup`, `start`, `reload`, `stop` and `status` work only on
+macOS. On Linux, run `prexy run` under your service manager. A systemd
+user unit, saved as `~/.config/systemd/user/prexy.service`:
 
 ```ini
 [Unit]

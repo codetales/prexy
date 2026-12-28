@@ -129,7 +129,7 @@ Rex.app and the Rex server must both support Rex API revision 31.
    Prexy does not permit upstream "Devbox" to perform client.tab.new on this computer; nothing was done.
    ```
 
-After a configuration change or upgrade, restart the service with
+After a configuration change, run `prexy reload`. After an upgrade, run
 `prexy start`. `prexy status` shows the service state and log path. See
 [Troubleshooting](docs/configuration.md#troubleshooting) if a server
 fails to connect or an action is refused.

@@ -22,6 +22,7 @@ const usage = `Usage:
   prexy run [--config PATH] [-v]   run in the foreground (the default)
   prexy setup [--config PATH]      install and start the macOS LaunchAgent
   prexy start                      start the LaunchAgent
+  prexy reload                     check the configuration, then restart with it
   prexy stop                       stop it until 'prexy start' or the next login
   prexy status                     show whether it is running
   prexy version                    print the version
@@ -35,6 +36,8 @@ func main() {
 	cmd := "run"
 	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
 		cmd, args = args[0], args[1:]
+	} else if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
+		cmd = "help"
 	}
 	var err error
 	switch cmd {
@@ -46,6 +49,11 @@ func main() {
 		err = noArgs(cmd, args, service.Start)
 		if err == nil {
 			fmt.Println("Prexy started")
+		}
+	case "reload":
+		err = noArgs(cmd, args, reload)
+		if err == nil {
+			fmt.Println("Prexy restarted with the current configuration")
 		}
 	case "stop":
 		err = noArgs(cmd, args, service.Stop)
@@ -83,6 +91,19 @@ func noArgs(name string, args []string, fn func() error) error {
 		return fmt.Errorf("%s takes no arguments", name)
 	}
 	return fn()
+}
+
+// reload restarts the service to apply the configuration file. It reads the
+// file first, so that a mistake in it leaves the running Prexy alone.
+func reload() error {
+	path, err := service.Config()
+	if err != nil {
+		return err
+	}
+	if _, err := config.Load(path); err != nil {
+		return fmt.Errorf("%s: %v\nNothing was restarted. Prexy keeps the configuration it started with.", path, err)
+	}
+	return service.Start()
 }
 
 func run(args []string) error {
@@ -158,6 +179,7 @@ func setup(args []string) error {
 		}
 		fmt.Printf("  %-12s %s\n", u.Name, addr)
 	}
-	fmt.Println("\nRun `prexy setup` again after moving the binary or the config, or changing PATH.")
+	fmt.Println("\nRun `prexy reload` after editing the config.")
+	fmt.Println("Run `prexy setup` again after moving the binary or the config, or changing PATH.")
 	return nil
 }
