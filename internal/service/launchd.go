@@ -1,4 +1,4 @@
-// Package service installs, starts and stops prexy as a macOS LaunchAgent.
+// Package service installs, starts and stops Prexy as a macOS LaunchAgent.
 package service
 
 import (
@@ -18,12 +18,12 @@ import (
 // Label is the LaunchAgent's label.
 const Label = "local.prexy"
 
-// Agent describes the LaunchAgent prexy installs.
+// Agent describes the LaunchAgent Prexy installs.
 type Agent struct {
-	Program string // absolute path of the prexy binary
+	Program string // absolute path of the Prexy binary
 	Config  string // absolute path of the configuration
-	Path    string // PATH for prexy and the commands it runs
-	Log     string // file for prexy's stdout and stderr
+	Path    string // PATH for Prexy and the commands it runs
+	Log     string // file for Prexy's stdout and stderr
 }
 
 // Paths returns the LaunchAgent plist path and the default log path.
@@ -38,7 +38,7 @@ func Paths() (plist, log string, err error) {
 
 // Plist renders the LaunchAgent definition.
 //
-// RunAtLoad starts prexy at login. KeepAlive restarts it only if it exits
+// RunAtLoad starts Prexy at login. KeepAlive restarts it only if it exits
 // with an error, so `prexy stop` (which unloads it) is not undone.
 func (a Agent) Plist() []byte {
 	esc := func(s string) string {
@@ -106,7 +106,7 @@ func Loaded() bool {
 	return err == nil
 }
 
-// Install writes the plist and (re)loads the agent, which starts prexy.
+// Install writes the plist and (re)loads the agent, which starts Prexy.
 func Install(a Agent) (plist string, err error) {
 	if runtime.GOOS != "darwin" {
 		return "", ErrNotMacOS
@@ -143,7 +143,7 @@ func Start() error {
 		return err
 	}
 	if _, err := os.Stat(plist); err != nil {
-		return fmt.Errorf("prexy is not set up as a service (%s missing): run `prexy setup` first", plist)
+		return fmt.Errorf("Prexy is not set up as a service (%s missing): run `prexy setup` first", plist)
 	}
 	if Loaded() {
 		_, err = launchctl("kickstart", "-k", target())
@@ -153,7 +153,7 @@ func Start() error {
 	return err
 }
 
-// Stop unloads the agent, which stops prexy until `prexy start` or the next login.
+// Stop unloads the agent, which stops Prexy until `prexy start` or the next login.
 func Stop() error {
 	if runtime.GOOS != "darwin" {
 		return ErrNotMacOS

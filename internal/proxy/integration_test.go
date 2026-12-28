@@ -2,7 +2,7 @@ package proxy_test
 
 // Integration tests: real, isolated Rex servers (the system rex binary), a Go
 // stand-in for the native client (Rex.app's real action registry, connected
-// through prexy), and an "agent" connecting directly to the server as an
+// through Prexy), and an "agent" connecting directly to the server as an
 // untrusted process on that server would.
 
 import (
@@ -215,11 +215,11 @@ var rexAppActions = func() json.RawMessage {
 	return v.Actions
 }()
 
-// world is a set of upstreams behind one prexy, with the native client
-// stand-in connected to each through prexy.
+// world is a set of upstreams behind one Prexy, with the native client
+// stand-in connected to each through Prexy.
 type world struct {
 	ups   map[string]*rexServer
-	proxy map[string]*rex.Server // prexy's listener per upstream
+	proxy map[string]*rex.Server // Prexy's listener per upstream
 	urls  map[string]string
 	http  map[string]*http.Client
 	unix  bool
@@ -245,10 +245,10 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
-// mode picks how prexy reaches upstreams and how clients reach prexy.
+// mode picks how Prexy reaches upstreams and how clients reach Prexy.
 type mode struct {
 	command    bool // upstreams through a command (socat) instead of a socket
-	unixListen bool // prexy listens on Unix sockets instead of loopback TCP
+	unixListen bool // Prexy listens on Unix sockets instead of loopback TCP
 	sbx        bool // upstreams as sbx sandboxes, with a stand-in for sbx
 	docker     bool // upstreams as Docker containers, with a stand-in for docker
 }
@@ -313,7 +313,7 @@ func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]st
 	for name, s := range servers {
 		up := config.Upstream{Name: name, Listen: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Endpoint: "unix://" + s.sock, Permissions: perms[name]}
 		if m.unixListen {
-			up.Listen = filepath.Join(sockDir, "sub", name+".sock") // sub/ is created by prexy
+			up.Listen = filepath.Join(sockDir, "sub", name+".sock") // sub/ is created by Prexy
 		}
 		if m.command {
 			// Like `sbx exec box socat ...` or `ssh host socat ...`, minus the hop.
@@ -337,7 +337,7 @@ func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]st
 	p := proxy.New(cfg, log, "test")
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("prexy log:\n%s", tail(w.logs.String(), 4000))
+			t.Logf("Prexy log:\n%s", tail(w.logs.String(), 4000))
 		}
 	})
 	runCtx, stop := context.WithCancel(context.Background())
@@ -363,7 +363,7 @@ func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]st
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("prexy is not listening on %s", up.Listen)
+				t.Fatalf("Prexy is not listening on %s", up.Listen)
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -381,7 +381,7 @@ func newWorld(t *testing.T, servers map[string]*rexServer, perms map[string][]st
 	return w
 }
 
-// connectApp connects the native-client stand-in through prexy.
+// connectApp connects the native-client stand-in through Prexy.
 func (w *world) connectApp(t *testing.T, name, token string) (*rex.Client, *recorder) {
 	t.Helper()
 	c, rec := connect(t, w.proxy[name], rex.Hello{
@@ -482,7 +482,7 @@ func setup(t *testing.T, m mode) (w *world, sessB string, a, b *rexServer) {
 
 func TestIntegration(t *testing.T) { runIntegration(t, mode{}) }
 
-// TestIntegrationUnixListener runs the suite with prexy listening on Unix sockets.
+// TestIntegrationUnixListener runs the suite with Prexy listening on Unix sockets.
 func TestIntegrationUnixListener(t *testing.T) { runIntegration(t, mode{unixListen: true}) }
 
 // TestIntegrationCommand runs the same suite with every upstream connection
@@ -495,7 +495,7 @@ func TestIntegrationCommand(t *testing.T) {
 }
 
 // TestIntegrationSbx runs the same suite with every upstream an sbx sandbox:
-// prexy builds the command and asks each server for its socket.
+// Prexy builds the command and asks each server for its socket.
 func TestIntegrationSbx(t *testing.T) {
 	if _, err := exec.LookPath("socat"); err != nil {
 		t.Skip("socat not found")
@@ -755,7 +755,7 @@ func decodeTicket(s string) ([]byte, error) {
 	return b, nil
 }
 
-// A command that fails leaves the client with an HTTP error, and prexy logs
+// A command that fails leaves the client with an HTTP error, and Prexy logs
 // the command's stderr.
 func TestCommandFailure(t *testing.T) {
 	cfg := &config.Config{Upstreams: []config.Upstream{{
@@ -769,7 +769,7 @@ func TestCommandFailure(t *testing.T) {
 	ep, _ := config.ParseEndpoint(hs.URL)
 	_, err := rex.NewServer(ep).DialControl(ctx(t), false)
 	if err == nil || !strings.Contains(err.Error(), "502") {
-		t.Fatalf("dial through prexy: %v, want HTTP 502", err)
+		t.Fatalf("dial through Prexy: %v, want HTTP 502", err)
 	}
 	if !strings.Contains(logs.String(), "sandbox box is not running") {
 		t.Fatalf("log lacks the command's stderr:\n%s", logs.String())

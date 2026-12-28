@@ -41,7 +41,7 @@ func (v Verdict) Allowed() bool { return v.allowed }
 func allow(args any) Verdict {
 	b, err := json.Marshal(args)
 	if err != nil {
-		return deny(codeInternal, "prexy could not encode the arguments; nothing was done.")
+		return deny(codeInternal, "Prexy could not encode the arguments; nothing was done.")
 	}
 	return Verdict{allowed: true, Args: b}
 }
@@ -65,7 +65,7 @@ type ActionRequest struct {
 // upstream was reached and didn't answer usefully.
 var ErrUnreachable = errors.New("upstream unreachable")
 
-// Inspector reads an upstream's state over a connection of prexy's own.
+// Inspector reads an upstream's state over a connection of Prexy's own.
 type Inspector interface {
 	Sessions(ctx context.Context, upstream string) ([]string, error)
 	Windows(ctx context.Context, upstream, sessionID string) ([]string, error)
@@ -163,20 +163,20 @@ func NewAuthorizer(inspect Inspector) *Authorizer {
 func (a *Authorizer) Decide(ctx context.Context, up *config.Upstream, req ActionRequest) Verdict {
 	spec, ok := actions[req.Action]
 	if !ok || !up.Allows(spec.permission) {
-		return deny(codeRefused, "prexy does not permit host %q to perform %s on this computer; nothing was done.", up.Name, safeName(req.Action))
+		return deny(codeRefused, "Prexy does not permit host %q to perform %s on this computer; nothing was done.", up.Name, safeName(req.Action))
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.decideTimeout)
 	defer cancel()
 	v := spec.check(ctx, a, up, req)
 	if !v.Allowed() && v.Code == "" {
 		// A check that returned no verdict has not approved anything.
-		return deny(codeInternal, "prexy could not decide on %s; nothing was done.", safeName(req.Action))
+		return deny(codeInternal, "Prexy could not decide on %s; nothing was done.", safeName(req.Action))
 	}
 	// Checked after every lookup: a decision that ran out of time is never
 	// an allow. A lookup that the time cut short may have answered with an
 	// error that reads like a host being offline, or not at all.
 	if v.Allowed() && outOfTime(ctx) {
-		return deny(codeInternal, "prexy ran out of time deciding on %s; nothing was done.", safeName(req.Action))
+		return deny(codeInternal, "Prexy ran out of time deciding on %s; nothing was done.", safeName(req.Action))
 	}
 	return v
 }
@@ -264,7 +264,7 @@ func checkID(s, kind string) error {
 
 func checkSessionSelect(ctx context.Context, a *Authorizer, up *config.Upstream, req ActionRequest) Verdict {
 	invalid := func(err error) Verdict {
-		return deny(codeBadRequest, "prexy: invalid arguments for session.select: %v; nothing was done.", err)
+		return deny(codeBadRequest, "Prexy: invalid arguments for session.select: %v; nothing was done.", err)
 	}
 	obj, err := strictObject(req.Args, "session_id", "window_id")
 	if err != nil {
@@ -295,45 +295,45 @@ func checkSessionSelect(ctx context.Context, a *Authorizer, up *config.Upstream,
 // The session must be in the list upstream up gives now, within ownTimeout.
 // That list is the upstream's own word: an upstream that lists the ID of
 // another upstream's session passes. Session IDs are not guessable, and
-// prexy does not ask the other upstreams whether one is theirs.
+// Prexy does not ask the other upstreams whether one is theirs.
 func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req ActionRequest, sessionID, windowID string) Verdict {
 	if req.SessionID != "" && checkID(req.SessionID, "session") != nil ||
 		req.BlockID != "" && checkID(req.BlockID, "block") != nil {
-		return deny(codeBadRequest, "prexy: the request names a malformed session or block; nothing was done.")
+		return deny(codeBadRequest, "Prexy: the request names a malformed session or block; nothing was done.")
 	}
 	if req.BlockID != "" && req.SessionID == "" {
-		return deny(codeBadRequest, "prexy: the request names a block without its session; nothing was done.")
+		return deny(codeBadRequest, "Prexy: the request names a block without its session; nothing was done.")
 	}
 	if !a.mayAsk(up.Name) {
-		return deny(codeRefused, "prexy: host %q asked for too many actions in a short time. Try again in a moment; nothing was done.", up.Name)
+		return deny(codeRefused, "Prexy: host %q asked for too many actions in a short time. Try again in a moment; nothing was done.", up.Name)
 	}
 	octx, cancel := context.WithTimeout(ctx, a.ownTimeout)
 	own, err := a.listSessions(octx, up.Name)
 	cancel()
 	if err != nil {
-		return deny(codeInternal, "prexy could not list the sessions of host %q; nothing was done.", up.Name)
+		return deny(codeInternal, "Prexy could not list the sessions of host %q; nothing was done.", up.Name)
 	}
 	for _, sid := range []string{sessionID, req.SessionID} {
 		if sid != "" && !contains(own, sid) {
-			return deny(codeRefused, "prexy: that session is not a session of host %q; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: that session is not a session of host %q; nothing was done.", up.Name)
 		}
 	}
 	if windowID != "" {
 		wins, err := a.inspect.Windows(ctx, up.Name, sessionID)
 		if err != nil {
-			return deny(codeInternal, "prexy could not read the session's windows; nothing was done.")
+			return deny(codeInternal, "Prexy could not read the session's windows; nothing was done.")
 		}
 		if !contains(wins, windowID) {
-			return deny(codeNotFound, "prexy: that window does not exist in the session; nothing was done.")
+			return deny(codeNotFound, "Prexy: that window does not exist in the session; nothing was done.")
 		}
 	}
 	if req.BlockID != "" {
 		blocks, err := a.inspect.Blocks(ctx, up.Name, req.SessionID)
 		if err != nil {
-			return deny(codeInternal, "prexy could not read the session's blocks; nothing was done.")
+			return deny(codeInternal, "Prexy could not read the session's blocks; nothing was done.")
 		}
 		if !contains(blocks, req.BlockID) {
-			return deny(codeRefused, "prexy: that block is not in a session of host %q; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: that block is not in a session of host %q; nothing was done.", up.Name)
 		}
 	}
 	return allow(nil)

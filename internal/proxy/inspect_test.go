@@ -18,7 +18,7 @@ import (
 	"github.com/codetales/prexy/internal/rex"
 )
 
-// fakeControlUpstream is a Rex server as prexy's own queries see it: after
+// fakeControlUpstream is a Rex server as Prexy's own queries see it: after
 // welcome, which it sends as given, it answers each request with the payload
 // answers has for its method. A method without one gets no answer.
 func fakeControlUpstream(t *testing.T, welcome string, answers map[string]string) *rex.Server {
@@ -58,7 +58,7 @@ func idList(key, field, format string, n int) string {
 	return `{"` + key + `":[` + strings.Join(entries, ",") + `]}`
 }
 
-// Every answer to one of prexy's queries is taken whole or not at all: a
+// Every answer to one of Prexy's queries is taken whole or not at all: a
 // list that is malformed, ambiguous or too long is an error, never a shorter
 // or an empty list.
 func TestInspectorReadsAnswersStrictly(t *testing.T) {
@@ -164,7 +164,7 @@ func TestInspectorFailsClosed(t *testing.T) {
 	}
 }
 
-// Only a host prexy can't connect to counts as unreachable.
+// Only a host Prexy can't connect to counts as unreachable.
 func TestInspectorUnreachable(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	addr := strings.TrimPrefix(gone.URL, "http://")
@@ -198,7 +198,7 @@ func TestInspectorUnreachable(t *testing.T) {
 	}
 }
 
-// stallingUpstream is a Rex server, as prexy's own queries see it, that can
+// stallingUpstream is a Rex server, as Prexy's own queries see it, that can
 // stall: before it accepts a connection, before it answers session.list, and
 // by never answering the close frame that follows the answer.
 type stallingUpstream struct {
@@ -263,7 +263,7 @@ func (u *stallingUpstream) server(t *testing.T) *rex.Server {
 }
 
 // stallingAuth is an Authorizer over host a, which may select sessions and
-// is a stallingUpstream that prexy really connects to.
+// is a stallingUpstream that Prexy really connects to.
 func stallingAuth(t *testing.T, a *stallingUpstream) (*Authorizer, *config.Upstream) {
 	t.Helper()
 	ua := &config.Upstream{Name: "a", Permissions: []string{"session.select"}}
@@ -278,7 +278,7 @@ func timedDecide(auth *Authorizer, up *config.Upstream, sessionID string) (Verdi
 }
 
 // A host that lists its sessions at once and never answers the close frame
-// of prexy's query does not hold up its decision: prexy doesn't wait for
+// of Prexy's query does not hold up its decision: Prexy doesn't wait for
 // the goodbye.
 func TestDecideRequesterIgnoringCloseDoesNotStall(t *testing.T) {
 	a := &stallingUpstream{sessions: []string{sessA}, ignoreClose: true}

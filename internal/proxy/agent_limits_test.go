@@ -468,7 +468,7 @@ func TestAgentWatchEventFlood(t *testing.T) {
 	}
 }
 
-// clientReaders counts the goroutines that read a connection of prexy's own.
+// clientReaders counts the goroutines that read a connection of Prexy's own.
 func clientReaders() int {
 	buf := make([]byte, 8<<20)
 	return strings.Count(string(buf[:runtime.Stack(buf, true)]), "rex.(*Client).read")

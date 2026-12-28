@@ -1,5 +1,5 @@
 // Package rex holds the pieces of Rex's control protocol (API revision 31)
-// that prexy needs: dialing a server, and a minimal control client.
+// that Prexy needs: dialing a server, and a minimal control client.
 package rex
 
 import (
@@ -16,7 +16,7 @@ import (
 	"github.com/codetales/prexy/internal/config"
 )
 
-// APIRevision is the control API revision prexy understands and pins.
+// APIRevision is the control API revision Prexy understands and pins.
 const APIRevision = 31
 
 // ControlSubprotocol is the WebSocket subprotocol of /api/control.
@@ -36,7 +36,7 @@ type Server struct {
 }
 
 // OnResolve has fn called with the command that carries a connection, each
-// time prexy has asked a server on an SSH host or in a sandbox for its
+// time Prexy has asked a server on an SSH host or in a sandbox for its
 // socket. It does nothing for other servers.
 func (s *Server) OnResolve(fn func(argv []string)) {
 	if s.remote != nil {

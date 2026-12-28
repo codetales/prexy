@@ -7,10 +7,10 @@ import (
 )
 
 // Bounds on the tunnels remembered for one upstream. The upstream issues both
-// client and block IDs, so without them it decides how much prexy keeps.
+// client and block IDs, so without them it decides how much Prexy keeps.
 const (
 	// maxAgentTunnels is far more than the tunnels in use at once: one per
-	// forwarder, and a host runs at most maxAgentForwardersPerHost of prexy's
+	// forwarder, and a host runs at most maxAgentForwardersPerHost of Prexy's
 	// own plus those started by hand.
 	maxAgentTunnels = 256
 	// maxTunnelClients is how many clients one tunnel is remembered for: the
@@ -19,7 +19,7 @@ const (
 	// maxTunnelIDLen is the longest client or block ID remembered, the same
 	// length checkID allows.
 	maxTunnelIDLen = 128
-	// maxOtherBlocks is how many blocks created through prexy as something
+	// maxOtherBlocks is how many blocks created through Prexy as something
 	// other than an agent tunnel are remembered. It is as many blocks as a
 	// Rex server holds by default.
 	maxOtherBlocks = 1024
@@ -28,7 +28,7 @@ const (
 	maxClaimedBlocks = 64
 )
 
-// agentBlocks remembers the SSH agent tunnels created through prexy and, for
+// agentBlocks remembers the SSH agent tunnels created through Prexy and, for
 // each, the clients that created it or took it over after it was created.
 // Client IDs survive reconnects within the server's grace period, so a resumed
 // forward keeps working; a forwarder that comes back as a new client claims
@@ -36,22 +36,22 @@ const (
 // to it.
 //
 // Tunnels are kept by client ID and not by connection, because a resumed
-// client is a new connection with the old ID that sends nothing prexy could
+// client is a new connection with the old ID that sends nothing Prexy could
 // go by. The upstream issues client IDs too, so it decides which of a host's
 // connections count as a tunnel's client; see docs/security.md.
 //
-// Nothing tells prexy that a tunnel is gone, so entries are bounded by number
+// Nothing tells Prexy that a tunnel is gone, so entries are bounded by number
 // instead of age: a forward can stay up, unused, for days. Past
 // maxAgentTunnels the tunnel created or adopted longest ago is forgotten, and
 // past maxTunnelClients a tunnel's oldest client is. Forwarders that restart
 // create new tunnels, so the tunnels in use are the newest ones. A forgotten
-// tunnel is one prexy didn't create: its connection requests are dropped and
+// tunnel is one Prexy didn't create: its connection requests are dropped and
 // it can't be adopted, until its forwarder creates a new one.
 //
 // The upstream issues the IDs, so it can answer the request for an agent
 // tunnel with the ID of another block, such as a port forward the same
 // client made, whose connection requests would then pass. The blocks created
-// through prexy as something else are therefore remembered too, the newest
+// through Prexy as something else are therefore remembered too, the newest
 // maxOtherBlocks, and a block is only ever one or the other.
 type agentBlocks struct {
 	mu      sync.Mutex
@@ -61,7 +61,7 @@ type agentBlocks struct {
 	oldest  []string            // those blocks, the first to forget first
 }
 
-// add records block as an agent tunnel that client created through prexy,
+// add records block as an agent tunnel that client created through Prexy,
 // and reports whether it did. An empty or overlong ID is not recorded, and
 // so never matched by has: the tunnel is not owned. Neither is a block that
 // was created as something else.
@@ -78,7 +78,7 @@ func (a *agentBlocks) add(client, block string) bool {
 	return true
 }
 
-// addOther records block as one created through prexy that is not an agent
+// addOther records block as one created through Prexy that is not an agent
 // tunnel, and reports false if it is known as an agent tunnel.
 func (a *agentBlocks) addOther(block string) bool {
 	a.mu.Lock()
@@ -122,7 +122,7 @@ func (a *agentBlocks) addLocked(client, block string) {
 }
 
 // adopt records client as a user of block if block is an agent tunnel created
-// through prexy, and reports whether it did.
+// through Prexy, and reports whether it did.
 func (a *agentBlocks) adopt(client, block string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

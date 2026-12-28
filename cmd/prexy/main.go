@@ -45,12 +45,12 @@ func main() {
 	case "start":
 		err = noArgs(cmd, args, service.Start)
 		if err == nil {
-			fmt.Println("prexy started")
+			fmt.Println("Prexy started")
 		}
 	case "stop":
 		err = noArgs(cmd, args, service.Stop)
 		if err == nil {
-			fmt.Println("prexy stopped until 'prexy start' or the next login")
+			fmt.Println("Prexy stopped until 'prexy start' or the next login")
 		}
 	case "status":
 		err = noArgs(cmd, args, func() error {
@@ -108,7 +108,7 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Run returns an error when a listener failed. main then exits with an
-	// error, which is what makes launchd start prexy again.
+	// error, which is what makes launchd start Prexy again.
 	return proxy.New(cfg, log, version).Run(ctx)
 }
 

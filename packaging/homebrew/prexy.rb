@@ -36,7 +36,7 @@ class Prexy < Formula
   def caveats
     on_macos do
       <<~EOS
-        prexy does not start by itself. Write ~/.config/prexy/config.toml, then
+        Prexy does not start by itself. Write ~/.config/prexy/config.toml, then
         install and start its LaunchAgent:
           prexy setup
 

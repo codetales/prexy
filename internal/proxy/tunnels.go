@@ -30,7 +30,7 @@ func agentTunnelRequest(payload json.RawMessage) (json.RawMessage, bool) {
 }
 
 // noteOwnerChange follows a block_owner_changed event. When this client
-// becomes the owner of an SSH agent tunnel created through prexy that it
+// becomes the owner of an SSH agent tunnel created through Prexy that it
 // claimed on this connection with session.own_block, as a forwarder does
 // that reconnected as a new client, the tunnel's connection requests are
 // allowed for it too. The event alone is not enough: the upstream sends it,
@@ -63,7 +63,7 @@ func (r *relay) noteOwnerChange(payload json.RawMessage) bool {
 }
 
 // allowTunnel passes a tunnel's connection_requested only when it is for an
-// SSH agent tunnel this client created through prexy, addressed to this
+// SSH agent tunnel this client created through Prexy, addressed to this
 // client, on a host with the ssh-agent permission.
 func (r *relay) allowTunnel(payload json.RawMessage) bool {
 	var ev struct {

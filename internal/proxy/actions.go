@@ -9,11 +9,11 @@ import (
 
 // Client action requests: the events with which an upstream asks the native
 // client to act. client_perform_requested is authorized and rebuilt, and
-// client_call_requested is refused. Whatever prexy does not deliver it
+// client_call_requested is refused. Whatever Prexy does not deliver it
 // answers itself with client.reply, so the requester doesn't wait.
 
 // performEvent is the payload of client_perform_requested. An allowed
-// request is rebuilt from it for the client, with the arguments prexy checked.
+// request is rebuilt from it for the client, with the arguments Prexy checked.
 type performEvent struct {
 	CallID    string          `json:"call_id"`
 	Action    string          `json:"action"`
@@ -24,7 +24,7 @@ type performEvent struct {
 	Requester json.RawMessage `json:"requester,omitempty"`
 }
 
-// requester is what prexy logs of a request's requester.
+// requester is what Prexy logs of a request's requester.
 type requester struct {
 	ClientID string `json:"client_id"`
 	Info     struct {
@@ -71,7 +71,7 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 		Payload performEvent `json:"payload"`
 	}{"client_perform_requested", p})
 	if out == nil {
-		r.reply(ctx, p.CallID, deny(codeInternal, "prexy could not pass the request on; nothing was done."))
+		r.reply(ctx, p.CallID, deny(codeInternal, "Prexy could not pass the request on; nothing was done."))
 		return nil
 	}
 	r.note("allowed client action", attrs...)
@@ -92,10 +92,10 @@ func (r *relay) refuseCall(ctx context.Context, payload json.RawMessage) {
 		return
 	}
 	r.warn("refused cross-server call", "server", truncate(ev.Payload.Server, 128), "method", truncate(ev.Payload.Method, 64))
-	r.reply(ctx, ev.Payload.CallID, deny(codeRefused, "prexy does not make calls on other servers for a remote host; nothing was done."))
+	r.reply(ctx, ev.Payload.CallID, deny(codeRefused, "Prexy does not make calls on other servers for a remote host; nothing was done."))
 }
 
-// refuseUnread refuses the request in an event that prexy dropped because it
+// refuseUnread refuses the request in an event that Prexy dropped because it
 // could not read it strictly, so that the requester doesn't wait for an
 // answer. The call_id is read leniently here: a wrong one only makes the
 // server reject the refusal.
@@ -110,11 +110,11 @@ func (r *relay) refuseUnread(ctx context.Context, event json.RawMessage) {
 		return
 	}
 	if ev.Type == "client_perform_requested" || ev.Type == "client_call_requested" {
-		r.reply(ctx, ev.Payload.CallID, deny(codeBadRequest, "prexy could not read the request unambiguously; nothing was done."))
+		r.reply(ctx, ev.Payload.CallID, deny(codeBadRequest, "Prexy could not read the request unambiguously; nothing was done."))
 	}
 }
 
-// reply answers a call with client.reply as a request of prexy's own. Only
+// reply answers a call with client.reply as a request of Prexy's own. Only
 // serverToClient calls it.
 func (r *relay) reply(ctx context.Context, callID string, v Verdict) {
 	id := r.replies.add()

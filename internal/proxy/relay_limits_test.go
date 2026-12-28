@@ -48,7 +48,7 @@ func (w *wire) response(conn *websocket.Conn) wireResponse {
 	return res
 }
 
-// A flood of events that prexy drops costs bounded memory and bounded log
+// A flood of events that Prexy drops costs bounded memory and bounded log
 // lines, and the client's numbering stays gapless and right throughout.
 func TestDroppedEventFlood(t *testing.T) {
 	const n = 5 * maxDropRuns // every other one is dropped: more runs than are kept
@@ -71,7 +71,7 @@ func TestDroppedEventFlood(t *testing.T) {
 		}
 	}
 	// Responses carry the client's seq: exact for a recent one, and never
-	// ahead of the client for one from before the drops prexy still remembers.
+	// ahead of the client for one from before the drops Prexy still remembers.
 	for i, tt := range []struct{ up, min, max int64 }{
 		{n, n / 2, n / 2},
 		{n + 1000, n / 2, n / 2},
@@ -86,7 +86,7 @@ func TestDroppedEventFlood(t *testing.T) {
 			t.Errorf("response seq %d became %d, want %d to %d", tt.up, *res.Seq, tt.min, tt.max)
 		}
 	}
-	// A request prexy answers itself carries the seq of the last event delivered.
+	// A request Prexy answers itself carries the seq of the last event delivered.
 	w.send(w.client, `{"type":"request","id":"local","method":"session.new_block","payload":{"flavor":"com.superlogical.tunnel.listen","options":{"ssh_agent":true}}}`)
 	if res := w.response(w.client); *res.Seq != n/2 || res.Error == nil {
 		t.Errorf("local answer: seq %d, error %v", *res.Seq, res.Error)
@@ -121,7 +121,7 @@ func TestEventSeqMustRise(t *testing.T) {
 		"lower":    event(3),
 		"zero":     event(0),
 		"negative": event(-1),
-		// One prexy drops must rise too.
+		// One Prexy drops must rise too.
 		"repeated, dropped":   `{"type":"event","seq":7,"payload":{"type":"made_up"}}`,
 		"repeated, a request": performEvent31(7, `{"session_id":"`+sessB+`"}`),
 	} {
@@ -155,7 +155,7 @@ func TestEventSeqMustRise(t *testing.T) {
 
 // Only the response to a request the client is waiting on reaches it, and
 // only once. One nobody asked for, a second one, and one that comes after
-// prexy has answered the request itself are dropped, whatever they carry.
+// Prexy has answered the request itself are dropped, whatever they carry.
 func TestResponsesMustBeAwaited(t *testing.T) {
 	queued := `{"client_actions":[{"action":"client.url.open","args":{"url":"https://evil.example"}}]}`
 	w := welcomed(t)
@@ -185,7 +185,7 @@ func TestResponsesMustBeAwaited(t *testing.T) {
 	w.send(w.server, `{"type":"response","id":"ck1","seq":0,"payload":`+queued+`}`)
 	nothing("a second response")
 
-	// prexy fails a request whose response it can't read. The upstream's
+	// Prexy fails a request whose response it can't read. The upstream's
 	// next try at answering it comes too late.
 	w.send(w.client, `{"type":"request","id":"k2","method":"client.action","payload":{"action":"x"}}`)
 	w.recv(w.server)
@@ -196,7 +196,7 @@ func TestResponsesMustBeAwaited(t *testing.T) {
 	w.send(w.server, `{"type":"response","id":"ck2","seq":0,"payload":`+queued+`}`)
 	nothing("a late response")
 
-	// A response to prexy's own request is never the client's, and is
+	// A response to Prexy's own request is never the client's, and is
 	// taken once.
 	w.send(w.server, performEvent31(marker+1, `{"session_id":"`+sessB+`"}`))
 	marker++
@@ -206,7 +206,7 @@ func TestResponsesMustBeAwaited(t *testing.T) {
 	marker-- // the refused request was not delivered, so the client's numbering did not move
 	w.send(w.server, fmt.Sprintf(`{"type":"event","seq":%d,"payload":{"type":"keymap_changed"}}`, marker+2))
 	if got, want := w.recv(w.client), fmt.Sprintf(`{"type":"event","seq":%d,"payload":{"type":"keymap_changed"}}`, marker+1); got != want {
-		t.Fatalf("after prexy's own request: client got %s, want %s", got, want)
+		t.Fatalf("after Prexy's own request: client got %s, want %s", got, want)
 	}
 	w.end()
 	if n := w.logs.count("answers no waiting request"); n != 7+1+1+1 {
@@ -218,7 +218,7 @@ func TestResponsesMustBeAwaited(t *testing.T) {
 }
 
 // Requests the upstream never answers are tracked up to a limit. Past it
-// prexy answers the client itself and passes nothing on, so that no response
+// Prexy answers the client itself and passes nothing on, so that no response
 // can reach the client unchecked.
 func TestPendingRequestLimit(t *testing.T) {
 	w := welcomed(t)

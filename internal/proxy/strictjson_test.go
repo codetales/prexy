@@ -48,7 +48,7 @@ func TestDecode(t *testing.T) {
 	}
 	for in, ok := range map[string]bool{
 		`{"type":"x","one":{"id":"a"},"ptr":{"id":"b"},"many":[{"id":"c"}],"count":1}`: true,
-		`{"other":1,"one":{"Other":2}}`:      true, // unknown names are not prexy's to judge
+		`{"other":1,"one":{"Other":2}}`:      true, // unknown names are not Prexy's to judge
 		`{"one":{"args":{"ID":1,"Type":2}}}`: true, // raw parts are read by a later decode
 		`{"one":null,"many":null}`:           true,
 		`{"Type":"x"}`:                       false,

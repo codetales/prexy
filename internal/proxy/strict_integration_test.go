@@ -7,7 +7,7 @@ import (
 )
 
 // A real Rex server passes a request's args on byte for byte, so any process
-// on it can send the client arguments that name a key twice. prexy refuses
+// on it can send the client arguments that name a key twice. Prexy refuses
 // those, and what it allows reaches the client rebuilt.
 func TestIntegrationStrictArgs(t *testing.T) {
 	w, sessB, a, _ := setup(t, mode{})
@@ -22,7 +22,7 @@ func TestIntegrationStrictArgs(t *testing.T) {
 	} {
 		err := perform(t, agentA, appA, "session.select", json.RawMessage(args), nil)
 		if code(err) != "bad_request" || !strings.Contains(err.Error(), "nothing was done") {
-			t.Errorf("%s: %v, want bad_request from prexy", args, err)
+			t.Errorf("%s: %v, want bad_request from Prexy", args, err)
 		}
 	}
 	if n := len(w.rec["a"].ofType("client_perform_requested")); n != 0 {

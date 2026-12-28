@@ -9,10 +9,10 @@ import (
 	"strings"
 )
 
-// Upstream JSON is read strictly, so that prexy and the client can't
+// Upstream JSON is read strictly, so that Prexy and the client can't
 // understand one message in two ways. encoding/json alone takes the last of
 // several equal keys and matches field names without regard to case; a client
-// that reads the first key, or reads names exactly, would act on a value prexy
+// that reads the first key, or reads names exactly, would act on a value Prexy
 // never checked.
 //
 // decodeMessage is for a whole message and decode for a part of one that
@@ -48,7 +48,7 @@ func uniqueKeys(data []byte) error {
 		return errors.New("not valid JSON")
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
-	// Numbers are not prexy's to judge here: as float64 one such as 1e1000,
+	// Numbers are not Prexy's to judge here: as float64 one such as 1e1000,
 	// which is valid JSON, would fail the scan.
 	dec.UseNumber()
 	return scanKeys(dec, 0)

@@ -48,7 +48,7 @@ func handshake(t *testing.T, srv *Server) (*Client, error) {
 }
 
 // The welcome must be one, for the control protocol, and settle on the API
-// revision prexy reads answers as.
+// revision Prexy reads answers as.
 func TestHandshakeChecksWelcome(t *testing.T) {
 	const good = `{"type":"welcome","protocol":"rex.control.v1","api_revision":31,"client":{"id":"client:1","reconnect_token":"t"}}`
 	c, err := handshake(t, fakeServer(t, good))

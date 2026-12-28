@@ -112,7 +112,7 @@ func (w *wire) recv(conn *websocket.Conn) string {
 	return msg
 }
 
-// refusal reads prexy's next client.reply from the upstream's end.
+// refusal reads Prexy's next client.reply from the upstream's end.
 func (w *wire) refusal() (callID, code string) {
 	w.t.Helper()
 	var req struct {
@@ -203,7 +203,7 @@ func TestWelcomeChecked(t *testing.T) {
 	}
 }
 
-// The client's welcome holds only the fields prexy knows and lets through.
+// The client's welcome holds only the fields Prexy knows and lets through.
 func TestWelcomeRebuilt(t *testing.T) {
 	w := newWire(t)
 	w.send(w.server, `{"relay":"quic://evil.example", "type":"welcome","protocol":"rex.control.v1","limits":{"max_message_bytes":65536},`+
@@ -225,7 +225,7 @@ func performEvent31(seq int, args string) string {
 
 // A direct request that could be read in two ways is refused and never
 // reaches the client, wherever in the message the ambiguity is. An allowed
-// one reaches the client rebuilt from the values prexy checked.
+// one reaches the client rebuilt from the values Prexy checked.
 func TestDirectActionsReadStrictly(t *testing.T) {
 	argsA := `{"session_id":"` + sessA + `"}`
 	argsB := `{"session_id":"` + sessB + `"}`

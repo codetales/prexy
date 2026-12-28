@@ -5,11 +5,11 @@ go = "1.27.5"
 goreleaser = "2.20.6"
 
 [tasks.build]
-description = "Build prexy for this machine"
+description = "Build Prexy for this machine"
 run = "go build -o bin/prexy ./cmd/prexy"
 
 [tasks.build-macos]
-description = "Build prexy for Apple silicon Macs"
+description = "Build Prexy for Apple silicon Macs"
 run = "GOOS=darwin GOARCH=arm64 go build -o bin/prexy-darwin-arm64 ./cmd/prexy"
 
 [tasks.test]

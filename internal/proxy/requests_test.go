@@ -47,14 +47,14 @@ func TestProxyReplies(t *testing.T) {
 	var p proxyReplies
 	for _, id := range []string{"p1", "p0", "p", "", "c1", "p-1", "px"} {
 		if p.take(id) {
-			t.Errorf("took %q, which prexy never sent", id)
+			t.Errorf("took %q, which Prexy never sent", id)
 		}
 	}
 	first := p.add()
 	if first != "p1" || !p.take(first) || p.take(first) {
 		t.Fatalf("%s is not taken exactly once", first)
 	}
-	// Other spellings of a waiting number are not prexy's ids.
+	// Other spellings of a waiting number are not Prexy's ids.
 	id := p.add()
 	for _, other := range []string{"p02", "p+2", "p2 ", "P2", "pp2"} {
 		if p.take(other) {

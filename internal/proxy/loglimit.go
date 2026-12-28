@@ -6,7 +6,7 @@ import (
 )
 
 // Bounds on the log lines one upstream can cause. The upstream decides how
-// many events prexy drops and how many requests it refuses, so without them
+// many events Prexy drops and how many requests it refuses, so without them
 // it decides how fast the log grows. A burst is logged line by line, which
 // covers ordinary use; a sustained flood then leaves one line every
 // logEvery, about 8,640 a day, that says how many lines were left out.

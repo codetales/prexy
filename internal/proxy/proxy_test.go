@@ -43,7 +43,7 @@ func (f *fakeUpstream) requests() []string {
 }
 
 // hostileHeaders are response headers that would give the upstream state or
-// reach under prexy's origin.
+// reach under Prexy's origin.
 var hostileHeaders = map[string]string{
 	"Set-Cookie":                  "sid=1; Path=/",
 	"Link":                        "<http://evil.example/x.js>; rel=preload; as=script",
@@ -103,16 +103,16 @@ func newFakeUpstream(t *testing.T) *fakeUpstream {
 	return f
 }
 
-// startProxy runs prexy in front of endpoint, on loopback TCP or on a Unix
+// startProxy runs Prexy in front of endpoint, on loopback TCP or on a Unix
 // socket. It returns the client's base URL and HTTP client, and stop, which
-// stops prexy and returns how long Run took to return.
+// stops Prexy and returns how long Run took to return.
 func startProxy(t *testing.T, endpoint string, unix bool) (base string, hc *http.Client, stop func() time.Duration) {
 	t.Helper()
 	base, hc, stop, _ = startProxyLogged(t, endpoint, unix)
 	return base, hc, stop
 }
 
-// startProxyLogged is startProxy that also returns prexy's log.
+// startProxyLogged is startProxy that also returns Prexy's log.
 func startProxyLogged(t *testing.T, endpoint string, unix bool) (base string, hc *http.Client, stop func() time.Duration, logs *logBuffer) {
 	t.Helper()
 	up := config.Upstream{Name: "a", Listen: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Endpoint: endpoint}
@@ -147,7 +147,7 @@ func startProxyLogged(t *testing.T, endpoint string, unix bool) (base string, hc
 	t.Cleanup(func() {
 		stop()
 		if t.Failed() {
-			t.Logf("prexy log:\n%s", tail(logs.String(), 4000))
+			t.Logf("Prexy log:\n%s", tail(logs.String(), 4000))
 		}
 	})
 	network, addr, _ := config.ParseListen(up.Listen)
@@ -157,7 +157,7 @@ func startProxyLogged(t *testing.T, endpoint string, unix bool) (base string, hc
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("prexy did not start")
+			t.Fatal("Prexy did not start")
 		}
 	}
 	ep := config.Endpoint{Scheme: "unix", Path: addr}
@@ -219,7 +219,7 @@ func TestBrowserNavigationGetsInertText(t *testing.T) {
 		wantInert(t, path, resp)
 		for k := range hostileHeaders {
 			switch k {
-			case "Content-Security-Policy", "X-Content-Type-Options": // prexy's own, checked above
+			case "Content-Security-Policy", "X-Content-Type-Options": // Prexy's own, checked above
 			default:
 				if v := resp.Header.Values(k); len(v) > 0 {
 					t.Errorf("%s: upstream header %s: %q was relayed", path, k, v)
@@ -354,7 +354,7 @@ func TestControlDialsOnlyForHandshake(t *testing.T) {
 	}
 }
 
-// A request prexy refuses at its HTTP edge leaves a log line that says why,
+// A request Prexy refuses at its HTTP edge leaves a log line that says why,
 // and for a browser header on a TCP listener what to do about it. The lines
 // are limited: local programs decide how many requests there are.
 func TestEdgeRefusalsLogged(t *testing.T) {
@@ -462,7 +462,7 @@ func TestUpstreamRedirectNotRelayed(t *testing.T) {
 	}
 }
 
-// Stopping prexy must end the connections it relays, on both sides, while
+// Stopping Prexy must end the connections it relays, on both sides, while
 // the process lives on: they are hijacked, so closing the HTTP server alone
 // leaves them open.
 func TestStopEndsRelayedConnections(t *testing.T) {

@@ -119,7 +119,7 @@ func TestRemoteConfiguredSocketIsNeverAskedFor(t *testing.T) {
 	if err != nil || echo(c) != nil {
 		t.Fatalf("connection: %v", err)
 	}
-	// A failure doesn't make prexy ask either.
+	// A failure doesn't make Prexy ask either.
 	put(t, dir, "socket", "/tmp/other.sock")
 	if c, err = srv.remote.dial(context.Background()); err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestRemoteConfiguredSocketIsNeverAskedFor(t *testing.T) {
 }
 
 // The answer is the untrusted side's. Only a plain socket path may reach the
-// command prexy runs.
+// command Prexy runs.
 func TestRemoteRefusesAnswers(t *testing.T) {
 	answers := map[string]string{
 		"not JSON":       "rex: no server\n",

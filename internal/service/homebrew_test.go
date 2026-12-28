@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// brewPrefix lays out a Homebrew prefix with prexy 1.0.0 installed: the keg
+// brewPrefix lays out a Homebrew prefix with Prexy 1.0.0 installed: the keg
 // in the Cellar, the opt link to it, and the link in bin.
 func brewPrefix(t *testing.T) (prefix, keg string) {
 	t.Helper()
@@ -49,7 +49,7 @@ func TestStableProgramUsesHomebrewOptPath(t *testing.T) {
 	}
 
 	// brew upgrade: a new keg, opt repointed, the old keg removed. The
-	// recorded path must still lead to a prexy binary.
+	// recorded path must still lead to a Prexy binary.
 	newKeg := filepath.Join(prefix, "Cellar", "prexy", "1.1.0")
 	if err := os.MkdirAll(filepath.Join(newKeg, "bin"), 0o755); err != nil {
 		t.Fatal(err)

@@ -85,7 +85,7 @@ var killGroup = func(pgid int, sig syscall.Signal) { syscall.Kill(-pgid, sig) }
 // signal sends sig to the command's process group, unless the command has
 // been waited for. From then on its process ID, which is also the group's,
 // is free for the system to give to another process, and the signal could
-// reach a group that has nothing to do with prexy.
+// reach a group that has nothing to do with Prexy.
 func (c *cmdConn) signal(sig syscall.Signal) {
 	c.reaped.Lock()
 	defer c.reaped.Unlock()

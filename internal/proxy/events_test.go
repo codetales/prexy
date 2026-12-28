@@ -32,7 +32,7 @@ func TestClassifyEvent(t *testing.T) {
 		{be("", "connection_requested"), eventTunnel},
 		{be("com.example.x", "launch_missiles"), eventDrop},
 		{se("block_owner_changed", `{}`), eventOwner},
-		// A name that differs only in case from one prexy reads is not trusted, at any level.
+		// A name that differs only in case from one Prexy reads is not trusted, at any level.
 		{`{"Type":"keymap_changed"}`, eventDrop},
 		{`{"type":"keymap_changed","Payload":{}}`, eventDrop},
 		{`{"type":"session_event","payload":{"session_id":"s","Event":{"type":"window_created","payload":{}}}}`, eventDrop},

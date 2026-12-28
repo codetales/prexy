@@ -19,17 +19,17 @@ import (
 
 // Limits on what a host can make this computer do for SSH agent forwarding.
 // The host names the sessions, so without them it decides how many local
-// processes prexy runs and how often it starts one.
+// processes Prexy runs and how often it starts one.
 const (
 	// maxAgentForwardersPerHost caps the forwarders of one host. Each is a rex
-	// process with a control connection through prexy, which for a command
+	// process with a control connection through Prexy, which for a command
 	// upstream is one more process (such as ssh). 32 is far more sessions than
 	// a person keeps open on one host.
 	//
 	// There is no cap over all hosts together. One would be a pool the hosts
 	// compete for, in which a few hosts at their own cap leave nothing for
 	// the rest. The hosts with the permission are the user's choice, so the
-	// most forwarders prexy runs is this cap times their number.
+	// most forwarders Prexy runs is this cap times their number.
 	maxAgentForwardersPerHost = 32
 	// maxAgentWaiting caps the sessions remembered while no forwarder slot is
 	// free. Sessions beyond it get no agent until the next snapshot.
@@ -55,7 +55,7 @@ const (
 // agentSupervisor keeps this computer's SSH agent forwarded into every
 // session of one upstream. It watches the upstream's sessions over a
 // connection of its own and runs one `rex forward ssh-agent` per session,
-// through prexy's own listener, so the forward passes the same checks as one
+// through Prexy's own listener, so the forward passes the same checks as one
 // started by hand. Rex's CLI does the forwarding itself.
 //
 // The upstream is not trusted: the number of forwarders is capped per host,
@@ -64,7 +64,7 @@ const (
 type agentSupervisor struct {
 	up       *upstream
 	rexBin   string // the rex CLI
-	endpoint string // prexy's listener for this upstream, as rex -S takes it
+	endpoint string // Prexy's listener for this upstream, as rex -S takes it
 	socket   string // agent to forward; empty means SSH_AUTH_SOCK
 	log      *slog.Logger
 

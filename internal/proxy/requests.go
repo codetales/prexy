@@ -11,12 +11,12 @@ import (
 	"github.com/coder/websocket"
 )
 
-// Request tracking. prexy remembers every request it passes to the upstream
+// Request tracking. Prexy remembers every request it passes to the upstream
 // until its response arrives, so that a response reaches the client only if
 // the client is waiting for it, only once, and after the checks its request
 // calls for. A response to anything else is dropped.
 
-// Request IDs on the upstream connection carry a prefix, so prexy's own
+// Request IDs on the upstream connection carry a prefix, so Prexy's own
 // requests (client.reply refusals) can never collide with the client's.
 const (
 	clientIDPrefix = "c"
@@ -26,11 +26,11 @@ const (
 const (
 	// maxPendingRequests bounds the client requests of one connection that
 	// wait for a response. An upstream that never answers would otherwise
-	// decide how much prexy keeps. The client's own requests number a
+	// decide how much Prexy keeps. The client's own requests number a
 	// handful at a time, so only a stuck upstream reaches the limit; a
-	// request beyond it is answered by prexy with an error and not passed on.
+	// request beyond it is answered by Prexy with an error and not passed on.
 	maxPendingRequests = 1024
-	// maxProxyReplies bounds the client.reply requests of prexy's own that
+	// maxProxyReplies bounds the client.reply requests of Prexy's own that
 	// wait for a response. Past it the oldest is forgotten, and its response
 	// is then dropped like any other that nothing waits for. Nothing depends
 	// on these responses: they are only logged.
@@ -87,7 +87,7 @@ func (p *pendingRequests) take(upID string) (kind requestKind, ok bool) {
 	return kind, ok
 }
 
-// proxyReplies holds the ids of prexy's own requests that wait for a
+// proxyReplies holds the ids of Prexy's own requests that wait for a
 // response. It is used by one goroutine.
 type proxyReplies struct {
 	next    int64
@@ -105,7 +105,7 @@ func (p *proxyReplies) add() string {
 	return proxyIDPrefix + strconv.FormatInt(p.next, 10)
 }
 
-// take reports whether id is a request of prexy's that waits, and removes it.
+// take reports whether id is a request of Prexy's that waits, and removes it.
 func (p *proxyReplies) take(id string) bool {
 	rest, _ := strings.CutPrefix(id, proxyIDPrefix)
 	n, err := strconv.ParseInt(rest, 10, 64)
@@ -122,10 +122,10 @@ func (p *proxyReplies) take(id string) bool {
 // claims. If it answers a request itself,
 // it returns that response as reply. Messages it can't parse, or without an
 // id, go through unchanged, so the server reports the protocol error as it
-// would without prexy; no response to them can reach the client.
+// would without Prexy; no response to them can reach the client.
 //
 // Every request passed on is recorded, so one that can't be is not passed
-// on: past maxPendingRequests prexy answers with an error, and an id that
+// on: past maxPendingRequests Prexy answers with an error, and an id that
 // is still waiting ends the connection, as the server would. Two requests
 // with one id would leave it open which response answers which, and so
 // whether a client.action result gets filtered.
@@ -150,7 +150,7 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 		if p, ok := agentTunnelRequest(m["payload"]); ok {
 			if !r.up.cfg.Allows("ssh-agent") {
 				r.warn("refused SSH agent forward")
-				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name)), nil
+				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("Prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name)), nil
 			}
 			// The owner's local agent path is for display only; keep it private.
 			m["payload"] = p
@@ -168,21 +168,21 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 		}
 	}
 	if out, err = json.Marshal(m); err != nil {
-		return nil, r.localError(id, codeInternal, 500, "prexy could not pass the request on; nothing was done."), nil
+		return nil, r.localError(id, codeInternal, 500, "Prexy could not pass the request on; nothing was done."), nil
 	}
 	switch err := r.reqs.add(upID, kind); err {
 	case nil:
 		return out, nil, nil
 	case errTooManyRequests:
 		r.warn("refused a client request: too many wait for the upstream's response", "limit", maxPendingRequests, "method", truncate(method, 64))
-		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("prexy: %d requests are waiting for an answer from host %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
+		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("Prexy: %d requests are waiting for an answer from host %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
 	default:
 		r.warn("closed the connection: the client reused the id of a request that waits for its response")
 		return nil, nil, &closeError{websocket.StatusProtocolError, "protocol error"}
 	}
 }
 
-// localError builds an error response to a client request prexy answers itself.
+// localError builds an error response to a client request Prexy answers itself.
 func (r *relay) localError(id, code string, status int, message string) []byte {
 	b, _ := json.Marshal(map[string]any{
 		"type": "response", "id": id, "seq": r.lastSeq.Load(),
@@ -192,8 +192,8 @@ func (r *relay) localError(id, code string, status int, message string) []byte {
 }
 
 // failResponse answers a client request, which the caller took from r.reqs,
-// whose response prexy can't pass on.
+// whose response Prexy can't pass on.
 func (r *relay) failResponse(upID string) []byte {
 	id := strings.TrimPrefix(upID, clientIDPrefix)
-	return r.localError(id, codeInternal, 502, fmt.Sprintf("prexy could not read the answer of host %q and dropped it.", r.up.cfg.Name))
+	return r.localError(id, codeInternal, 502, fmt.Sprintf("Prexy could not read the answer of host %q and dropped it.", r.up.cfg.Name))
 }

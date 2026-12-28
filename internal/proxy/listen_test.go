@@ -44,7 +44,7 @@ func TestListenUnixReplacesStaleSocket(t *testing.T) {
 	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
 		t.Errorf("socket mode %v, want 0600", fi.Mode().Perm())
 	}
-	// A second prexy on the same path must refuse.
+	// A second Prexy on the same path must refuse.
 	if _, err := listen("unix", path); err == nil || !strings.Contains(err.Error(), "already running") {
 		t.Fatalf("second listen: %v, want 'already running'", err)
 	}
@@ -100,9 +100,9 @@ func TestSharedDir(t *testing.T) {
 	}
 }
 
-// A listener that fails while prexy runs ends Run with an error, after the
+// A listener that fails while Prexy runs ends Run with an error, after the
 // usual shutdown, so that the process exits with an error and launchd, which
-// restarts prexy only then, starts it again.
+// restarts Prexy only then, starts it again.
 func TestServeReturnsListenerFailure(t *testing.T) {
 	// serve is given the listener; the address in the configuration is not used.
 	newProxy := func() (*Proxy, net.Listener) {

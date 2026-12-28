@@ -1,13 +1,13 @@
 # Moving to a newer Rex API revision
 
-prexy supports exactly one revision of Rex's control API, `rex.APIRevision`
+Prexy supports exactly one revision of Rex's control API, `rex.APIRevision`
 in `internal/rex/dial.go`, currently 31. It lowers the client's `hello` to
 that revision and closes any connection whose `welcome` settles on another.
-Every allow list and every message shape in prexy was written for that
+Every allow list and every message shape in Prexy was written for that
 revision.
 
-A newer Rex.app or server needs no change in prexy while it still speaks
-revision 31. Move prexy to a newer revision only when you need something the
+A newer Rex.app or server needs no change in Prexy while it still speaks
+revision 31. Move Prexy to a newer revision only when you need something the
 newer one has, or when Rex drops 31. This is the list to work through. The
 aim at every step: nothing new reaches the client until someone has read
 what it does.
@@ -23,7 +23,7 @@ what it does.
   - fields of the `hello` and the `welcome`;
   - anything that makes a client act, connect somewhere, or call another
     server;
-  - the methods prexy calls or inspects itself: `session.list`,
+  - the methods Prexy calls or inspects itself: `session.list`,
     `session.attach_all`, `session.view`, `session.list_blocks`,
     `session.new_block`, `session.own_block`, `client.action`,
     `client.perform`, `client.reply`;
@@ -37,13 +37,13 @@ what it does.
 | --- | --- |
 | `internal/proxy/events.go` | The three allow lists: `forwardServerEvents`, `forwardSessionEvents`, `forwardBlockEvents`. Add a new event only after reading what a client does with it. An event that makes the client act needs a rule of its own, not a place on a list. Check that the events already listed still mean the same. |
 | `internal/proxy/handshake.go` | `welcomeMessage` lists every welcome field that is passed on. A new field is dropped until it is added. A field that points the client somewhere else, as `carriers` does, stays out. Check `rewriteHello` against new `hello` fields. |
-| `internal/proxy/actions.go` | The shape of `client_perform_requested` (`performEvent`) and of `client_call_requested`, and of the `client.reply` request prexy sends. A field added to the perform event is dropped from allowed requests until it is added to `performEvent`. |
+| `internal/proxy/actions.go` | The shape of `client_perform_requested` (`performEvent`) and of `client_call_requested`, and of the `client.reply` request Prexy sends. A field added to the perform event is dropped from allowed requests until it is added to `performEvent`. |
 | `internal/proxy/responses.go` | The shape of a `client.action` result (`actionResult`) and of a queued action (`queuedAction`). Look for any other response that can carry client actions. |
 | `internal/proxy/requests.go` | The fields removed from the client's `client.action` (`servers`, `server`), and which request methods need their response checked. |
 | `internal/proxy/tunnels.go` | How an SSH agent tunnel is recognized (`session.new_block` with flavor `com.superlogical.tunnel.listen` and `options.ssh_agent`), `options.client_target`, and the shapes of `connection_requested` and `block_owner_changed`. |
 | `internal/proxy/relay.go` | `serverMessage` lists the envelope fields that are passed on. A new envelope field is dropped until it is added. |
 | `internal/proxy/seq.go` | The assumptions in the file comment: events are numbered upwards on each connection, a response carries the `seq` of the last event queued, and resuming uses a token, not a `seq`. |
-| `internal/proxy/inspect.go`, `internal/proxy/agent.go` | The result shapes of prexy's own queries and the `session_created`/`session_destroyed` events the SSH agent watcher follows. |
+| `internal/proxy/inspect.go`, `internal/proxy/agent.go` | The result shapes of Prexy's own queries and the `session_created`/`session_destroyed` events the SSH agent watcher follows. |
 | `internal/proxy/policy.go` | The refusal codes, `checkID`, and the arguments of every action in the `actions` table. |
 | `internal/proxy/proxy.go` | `passTypes`: the HTTP paths served and their content types. |
 | `internal/rex/dial.go` | `ControlSubprotocol` and `MaxMessageBytes`. |

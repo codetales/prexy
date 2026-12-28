@@ -138,7 +138,7 @@ func classifyEvent(payload json.RawMessage) (class eventClass, name string) {
 
 // event decides whether an event reaches the client, and renumbers it. An
 // event whose seq is not higher than the one before ends the connection: the
-// upstream numbers events upwards, and prexy's translation of response seqs
+// upstream numbers events upwards, and Prexy's translation of response seqs
 // depends on it.
 func (r *relay) event(ctx context.Context, m *serverMessage) ([]byte, error) {
 	if m.Seq == nil {

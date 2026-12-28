@@ -51,7 +51,7 @@ func testAgent(t *testing.T, comment string) string {
 	}
 }
 
-// runPrexy runs prexy for one upstream on a Unix socket and returns its path.
+// runPrexy runs Prexy for one upstream on a Unix socket and returns its path.
 func runPrexy(t *testing.T, up config.Upstream, logs *logBuffer) string {
 	t.Helper()
 	dir, _ := os.MkdirTemp("", "pxp")
@@ -69,7 +69,7 @@ func runPrexy(t *testing.T, up config.Upstream, logs *logBuffer) string {
 		stop()
 		<-done
 		if t.Failed() {
-			t.Logf("prexy log:\n%s", tail(logs.String(), 4000))
+			t.Logf("Prexy log:\n%s", tail(logs.String(), 4000))
 		}
 	})
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -78,7 +78,7 @@ func runPrexy(t *testing.T, up config.Upstream, logs *logBuffer) string {
 			return up.Listen
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("prexy did not start")
+			t.Fatal("Prexy did not start")
 		}
 	}
 }
@@ -120,7 +120,7 @@ func TestSSHAgentForwarding(t *testing.T) {
 
 	logs := &logBuffer{}
 	runPrexy(t, config.Upstream{Name: "Devbox", Endpoint: "unix://" + srv.sock, Permissions: []string{"ssh-agent"}, SSHAgentSocket: agentSock}, logs)
-	after, _, blockAfter := newSession(t, host, "after") // created while prexy runs
+	after, _, blockAfter := newSession(t, host, "after") // created while Prexy runs
 
 	for _, s := range []struct{ session, block string }{{before, blockBefore}, {after, blockAfter}} {
 		if !screenShows(t, host, s.session, s.block, "ssh-add -l", "prexy-test-key") {

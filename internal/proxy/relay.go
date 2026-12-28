@@ -28,19 +28,19 @@ type relay struct {
 	reqs pendingRequests
 	// clientID is the client this connection serves, from the welcome.
 	clientID atomic.Value
-	// lastSeq is the seq of the last event sent to the client, for responses prexy makes itself.
+	// lastSeq is the seq of the last event sent to the client, for responses Prexy makes itself.
 	lastSeq atomic.Int64
 	// claims are the blocks the client asked to own on this connection.
 	claims blockClaims
 
 	// Server-to-client state, touched only by serverToClient.
 	seqs    seqMap       // translates the upstream's seqs to the client's
-	replies proxyReplies // prexy's own requests that wait for a response
+	replies proxyReplies // Prexy's own requests that wait for a response
 }
 
-// closeError is a reason for prexy to end the connection with a close status
+// closeError is a reason for Prexy to end the connection with a close status
 // for the client: a hello or a welcome it can't accept, or a message that
-// breaks a rule of the protocol prexy depends on. Whoever returns one logs it.
+// breaks a rule of the protocol Prexy depends on. Whoever returns one logs it.
 type closeError struct {
 	status websocket.StatusCode
 	reason string
@@ -48,14 +48,14 @@ type closeError struct {
 
 func (e *closeError) Error() string { return e.reason }
 
-// warn logs something the upstream made prexy drop or refuse, and note
-// something prexy allowed it. Both are limited per upstream, each on its own,
+// warn logs something the upstream made Prexy drop or refuse, and note
+// something Prexy allowed it. Both are limited per upstream, each on its own,
 // so that a flood of one kind can't fill the log or hide the other.
 //
 // Every line a relay logs about a message goes through one of them: the
 // upstream decides how many messages there are, and how often the client
 // has to connect again. The exceptions are debug lines, which are off unless
-// asked for, and the error of encode, which only a bug in prexy causes.
+// asked for, and the error of encode, which only a bug in Prexy causes.
 func (r *relay) warn(msg string, args ...any) {
 	r.up.dropLog.log(r.log.Warn, msg, append([]any{"upstream", r.up.cfg.Name}, args...)...)
 }
@@ -83,7 +83,7 @@ func (r *relay) run(ctx context.Context) {
 		err := r.clientToServer(ctx)
 		var ce *closeError
 		if errors.As(err, &ce) {
-			// prexy ends it: the client is told why, and the upstream is dropped.
+			// Prexy ends it: the client is told why, and the upstream is dropped.
 			finish("client", err, r.client, r.server)
 			return
 		}
@@ -229,7 +229,7 @@ func (r *relay) fromServer(ctx context.Context, data []byte) ([]byte, error) {
 }
 
 // unreadable handles a message that decodeMessage did not accept. Nothing of
-// it reaches the client. So that neither side waits, prexy refuses a request
+// it reaches the client. So that neither side waits, Prexy refuses a request
 // the message makes of the client, and fails the client request it answers.
 func (r *relay) unreadable(ctx context.Context, data []byte, cause error) []byte {
 	r.warn("dropped malformed message from upstream", "err", cause)
@@ -250,7 +250,7 @@ func (r *relay) unreadable(ctx context.Context, data []byte, cause error) []byte
 	return nil
 }
 
-// encode marshals a message prexy built from values it validated. That fails
+// encode marshals a message Prexy built from values it validated. That fails
 // only on a bug, and then nothing is sent.
 func (r *relay) encode(v any) []byte {
 	b, err := json.Marshal(v)

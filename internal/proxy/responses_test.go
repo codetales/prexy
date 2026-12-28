@@ -35,7 +35,7 @@ func TestFilterActionResult(t *testing.T) {
 	if got := r.filterActionResult(context.Background(), json.RawMessage(`{"result":true}`)); string(got) != `{"result":true,"client_actions":[]}` {
 		t.Errorf("without client_actions: %s", got)
 	}
-	// A result prexy can't read is not passed on at all.
+	// A result Prexy can't read is not passed on at all.
 	for _, in := range []string{
 		`[` + sel(sessA) + `]`,
 		`{"client_actions":{"action":"client.url.open"}}`,
@@ -50,7 +50,7 @@ func TestFilterActionResult(t *testing.T) {
 }
 
 // One client.action result can queue tens of thousands of actions, each of
-// which would make prexy ask the upstream for its sessions. Only the first maxQueuedActions
+// which would make Prexy ask the upstream for its sessions. Only the first maxQueuedActions
 // are checked. The rest are removed, never allowed, with one log line.
 func TestFilterActionResultCapsQueuedActions(t *testing.T) {
 	auth, cfg, fi := newTestAuth(t, "session.select")
@@ -73,7 +73,7 @@ func TestFilterActionResultCapsQueuedActions(t *testing.T) {
 		t.Errorf("%d log lines about the limit, want 1", n)
 	}
 	// Entries past the limit are removed without a look: one that would be
-	// allowed is not, and the entries before it that prexy removes do not
+	// allowed is not, and the entries before it that Prexy removes do not
 	// make room for it.
 	in = `{"client_actions":[` + strings.Repeat(`{"action":"client.url.open"},`, maxQueuedActions) + entry + `]}`
 	if got := r.filterActionResult(context.Background(), json.RawMessage(in)); string(got) != `{"client_actions":[]}` {

@@ -21,7 +21,7 @@ const maxListedIDs = maxSnapshotSessions
 var errTooLong = errors.New("list too long")
 
 // serverInspector implements Inspector by opening a short-lived control
-// connection of prexy's own to the upstream for each query. Queries happen
+// connection of Prexy's own to the upstream for each query. Queries happen
 // only when an upstream asks for a permitted action, so they are rare.
 //
 // The answers come from the upstream, so each is read strictly, as a whole:
@@ -32,7 +32,7 @@ type serverInspector struct {
 	version string
 }
 
-// maxOwnMessageBytes bounds a message on a connection of prexy's own: the
+// maxOwnMessageBytes bounds a message on a connection of Prexy's own: the
 // inspector's queries and the SSH agent session watch. It is the most a Rex
 // server sends in one message (limits.max_message_bytes in its welcome), a
 // quarter of what the relay accepts. Measured against Rex, session.list and

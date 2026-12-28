@@ -1,7 +1,7 @@
 package proxy
 
 // Fuzz tests of the code that reads what an upstream sends. Each checks what
-// prexy accepted or passed on with a second reader written for the test, which
+// Prexy accepted or passed on with a second reader written for the test, which
 // shares no code with the one under test.
 //
 // Run one with: go test -fuzz=FuzzFromServer -fuzztime=30s ./internal/proxy
@@ -146,7 +146,7 @@ func repeatedKey(data []byte) (key string, found bool, depth int) {
 
 // object reads data leniently as an object. field returns the value of name,
 // failing the test if the object has it under any other spelling as well or
-// instead: prexy must not pass such an object on where it matters.
+// instead: Prexy must not pass such an object on where it matters.
 func object(t *testing.T, what string, data []byte) map[string]json.RawMessage {
 	t.Helper()
 	var obj map[string]json.RawMessage
@@ -213,7 +213,7 @@ func checkSelectArgs(t *testing.T, args json.RawMessage) {
 	}
 }
 
-// sameArgs fails the test unless the arguments prexy passed on say what the
+// sameArgs fails the test unless the arguments Prexy passed on say what the
 // upstream's said, read by the test's own means.
 func sameArgs(t *testing.T, out, in json.RawMessage) {
 	t.Helper()
@@ -229,7 +229,7 @@ func sameArgs(t *testing.T, out, in json.RawMessage) {
 	}
 }
 
-// checkForwardedEvent fails the test unless an event prexy passed to the
+// checkForwardedEvent fails the test unless an event Prexy passed to the
 // client is of a type on the allow lists, or a request for an action that the
 // test's Authorizer allows.
 func checkForwardedEvent(t *testing.T, payload json.RawMessage) {
@@ -262,7 +262,7 @@ func checkForwardedEvent(t *testing.T, payload json.RawMessage) {
 	}
 }
 
-// checkActionResult fails the test unless a client.action result prexy
+// checkActionResult fails the test unless a client.action result Prexy
 // passed on holds only client actions the test's Authorizer allows.
 func checkActionResult(t *testing.T, payload json.RawMessage) {
 	t.Helper()
@@ -459,7 +459,7 @@ func FuzzClassifyEvent(f *testing.F) {
 	})
 }
 
-// Whatever a client.action result holds, what prexy makes of it for the
+// Whatever a client.action result holds, what Prexy makes of it for the
 // client reads strictly and queues only allowed actions, with the arguments
 // the upstream gave for them.
 func FuzzFilterActionResult(f *testing.F) {
@@ -507,7 +507,7 @@ func FuzzFilterActionResult(f *testing.F) {
 	})
 }
 
-// Whatever messages an upstream sends, one to a line, everything prexy makes
+// Whatever messages an upstream sends, one to a line, everything Prexy makes
 // of them for the client reads strictly; events are of allowed types and
 // numbered without a gap; requests are for allowed actions with the checked
 // arguments; and responses answer requests that wait, once each.

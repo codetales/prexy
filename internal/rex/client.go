@@ -21,7 +21,7 @@ type Error struct {
 func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
 
 // Message is a control message in either direction, as this package's Client
-// reads it. Only the fields prexy uses are named. The relay does not use it:
+// reads it. Only the fields Prexy uses are named. The relay does not use it:
 // it decodes each message strictly and rebuilds what it passes on.
 type Message struct {
 	Type    string          `json:"type"`
@@ -38,7 +38,7 @@ type Event struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
-// Welcome holds the welcome fields prexy reads.
+// Welcome holds the welcome fields Prexy reads.
 type Welcome struct {
 	Type        string `json:"type"`
 	Protocol    string `json:"protocol"`
@@ -122,7 +122,7 @@ func Handshake(ctx context.Context, conn *websocket.Conn, hello Hello) (*Client,
 		return nil, fmt.Errorf("unexpected first message %q", data[:min(len(data), 200)])
 	}
 	if c.Welcome.APIRevision != APIRevision {
-		return nil, fmt.Errorf("the server settled on API revision %d, and prexy needs %d", c.Welcome.APIRevision, APIRevision)
+		return nil, fmt.Errorf("the server settled on API revision %d, and Prexy needs %d", c.Welcome.APIRevision, APIRevision)
 	}
 	go c.read()
 	return c, nil

@@ -50,7 +50,7 @@ func TestAgentBlocksRefuseOddIDs(t *testing.T) {
 	}
 }
 
-// A tunnel that was forgotten is one prexy never created: its connection
+// A tunnel that was forgotten is one Prexy never created: its connection
 // requests are dropped and it can't be taken over. The forwarder's restart
 // creates a new tunnel, which works.
 func TestAgentTunnelForgotten(t *testing.T) {

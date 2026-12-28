@@ -24,11 +24,11 @@ var umaskMu sync.Mutex
 // listen opens a TCP or Unix-socket listener. A Unix socket's directory is
 // created private (0700) if missing, and the socket itself is created 0600,
 // so only this user can connect. A socket file left behind by a crash is
-// replaced; one that still answers means prexy is already running.
+// replaced; one that still answers means Prexy is already running.
 //
 // The mask that makes the socket private belongs to the whole process, and
 // is set only while the socket is bound. Run therefore opens every listener
-// before it serves any: nothing else of prexy runs yet that could create a
+// before it serves any: nothing else of Prexy runs yet that could create a
 // file or start a process, which would inherit the mask, in that time.
 func listen(network, addr string) (net.Listener, error) {
 	if network != "unix" {
@@ -43,7 +43,7 @@ func listen(network, addr string) (net.Listener, error) {
 		}
 		if c, err := net.DialTimeout("unix", addr, time.Second); err == nil {
 			c.Close()
-			return nil, fmt.Errorf("%s is in use: is prexy already running?", addr)
+			return nil, fmt.Errorf("%s is in use: is Prexy already running?", addr)
 		}
 		if err := os.Remove(addr); err != nil {
 			return nil, err
@@ -74,7 +74,7 @@ func listen(network, addr string) (net.Listener, error) {
 // sharedDir returns the mode of dir if users other than its owner can write
 // to it, and "" otherwise. In such a directory another user can remove or
 // replace a socket, unless the directory is sticky, and can always put one
-// there before prexy does.
+// there before Prexy does.
 func sharedDir(dir string) string {
 	fi, err := os.Stat(dir)
 	if err != nil || fi.Mode().Perm()&0o022 == 0 {

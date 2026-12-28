@@ -170,7 +170,7 @@ func TestDecide(t *testing.T) {
 }
 
 // A host's session list is its own word. A host that lists the ID of
-// another host's session may select it: prexy does not ask the other hosts
+// another host's session may select it: Prexy does not ask the other hosts
 // whose a session is, so one that is off holds nothing up.
 func TestDecideTakesTheRequestersWord(t *testing.T) {
 	auth, up, fi := newTestAuth(t, "session.select")
@@ -251,7 +251,7 @@ func TestDecideSlowRequesterRefused(t *testing.T) {
 	}
 }
 
-// A list of sessions longer than prexy checks is not cut short: the decision
+// A list of sessions longer than Prexy checks is not cut short: the decision
 // it is needed for is a refusal.
 func TestDecideListTooLong(t *testing.T) {
 	long := append(testSessions(0, maxListedIDs), sessA)
@@ -261,7 +261,7 @@ func TestDecideListTooLong(t *testing.T) {
 	if v.Allowed() || !strings.HasSuffix(v.Message, "nothing was done.") {
 		t.Fatalf("%d sessions listed: %+v, want a refusal", len(long), v)
 	}
-	// The longest list prexy accepts is checked in full.
+	// The longest list Prexy accepts is checked in full.
 	fi.sessions["a"] = long[1:]
 	if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() {
 		t.Fatalf("%d sessions listed, the selected one last: %+v", len(long)-1, v)

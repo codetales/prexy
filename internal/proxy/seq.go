@@ -4,8 +4,8 @@ import "sort"
 
 // Sequence translation. The upstream numbers the events of a connection 1, 2,
 // 3 and so on, and stamps each response with the seq of the last event it had
-// queued when the request started. The client must see no gap where prexy
-// dropped an event, so prexy numbers the events it delivers itself and
+// queued when the request started. The client must see no gap where Prexy
+// dropped an event, so Prexy numbers the events it delivers itself and
 // translates each response's seq to the client's numbering: the number of
 // events delivered up to that upstream seq.
 //
@@ -15,7 +15,7 @@ import "sort"
 
 // maxDropRuns bounds the runs of undelivered events remembered for one
 // connection. The upstream decides which events are dropped, so without a
-// bound it decides how much prexy keeps. Consecutive drops share one run, so
+// bound it decides how much Prexy keeps. Consecutive drops share one run, so
 // a flood of them costs nothing; 1024 runs take 1024 separate stretches of
 // drops with delivered events between them.
 const maxDropRuns = 1024

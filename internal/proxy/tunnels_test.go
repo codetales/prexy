@@ -54,7 +54,7 @@ func TestAgentTunnelTakeover(t *testing.T) {
 	if r.allowTunnel(connReq(tunnel, "client:new")) {
 		t.Fatal("allowed after the claim alone, before the upstream changed the owner")
 	}
-	// Another client taking the block, or this client taking a block prexy
+	// Another client taking the block, or this client taking a block Prexy
 	// didn't create as an agent tunnel, grants nothing.
 	r.noteOwnerChange(ownerChanged(tunnel, "client:else"))
 	r.noteOwnerChange(ownerChanged(other, "client:new"))
@@ -85,7 +85,7 @@ func TestAgentTunnelTakeover(t *testing.T) {
 	}
 }
 
-// An upstream that passes a tunnel round more clients than prexy remembers
+// An upstream that passes a tunnel round more clients than Prexy remembers
 // for it makes every owner change a takeover. The line about one is limited
 // like every line the upstream can cause.
 func TestAgentTunnelTakeoverLogLimited(t *testing.T) {
@@ -122,7 +122,7 @@ func TestAgentTunnelTakeoverLogLimited(t *testing.T) {
 // The upstream issues block IDs, so it can answer the request for an agent
 // tunnel with the ID of a block the client created as something else, such
 // as a port forward to a local service, to get that block's connection
-// requests past prexy. A block is an agent tunnel or something else, never
+// requests past Prexy. A block is an agent tunnel or something else, never
 // both, whichever the upstream gave out first.
 func TestAgentTunnelIsNoOtherBlock(t *testing.T) {
 	const me = "client:me"

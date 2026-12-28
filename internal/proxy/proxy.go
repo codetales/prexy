@@ -27,7 +27,7 @@ type upstream struct {
 	auth *Authorizer
 	log  *slog.Logger
 	rp   *httputil.ReverseProxy
-	// agentBlocks are the SSH agent tunnels each client created through prexy.
+	// agentBlocks are the SSH agent tunnels each client created through Prexy.
 	agentBlocks agentBlocks
 	// unix is set when the listener is a Unix socket, which browsers can't
 	// reach, so the Host and browser checks for TCP don't apply.
@@ -35,11 +35,11 @@ type upstream struct {
 	// life tracks the requests in flight, to end them when the proxy stops.
 	life *lifecycle
 	// dropLog and allowLog limit the log lines the upstream can cause on
-	// its control connections: for what prexy dropped or refused, and for
+	// its control connections: for what Prexy dropped or refused, and for
 	// what it allowed.
 	dropLog, allowLog logLimiter
 	// edgeLog limits the log lines about HTTP requests, before there is a
-	// control connection: requests prexy refused and requests the upstream
+	// control connection: requests Prexy refused and requests the upstream
 	// failed. Local programs decide how many requests there are, and the
 	// upstream how many of them fail.
 	edgeLog logLimiter
@@ -110,7 +110,7 @@ func (l *lifecycle) wait(d time.Duration) bool {
 	}
 }
 
-// New builds a Proxy. version is reported to upstreams by prexy's own connections.
+// New builds a Proxy. version is reported to upstreams by Prexy's own connections.
 func New(cfg *config.Config, log *slog.Logger, version string) *Proxy {
 	servers := map[string]*rex.Server{}
 	var cfgs []*config.Upstream
@@ -152,14 +152,14 @@ func newUpstream(cfg *config.Upstream, srv *rex.Server, auth *Authorizer, log *s
 		ModifyResponse: filterResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			u.edgeLog.log(log.Warn, "upstream request failed", "upstream", cfg.Name, "path", r.URL.Path, "err", err)
-			http.Error(w, `{"error":"prexy: bad gateway"}`, http.StatusBadGateway)
+			http.Error(w, `{"error":"Prexy: bad gateway"}`, http.StatusBadGateway)
 		},
 	}
 	return u
 }
 
 // reaches returns the command that reaches the upstream, if one does: the
-// configured one, or the one prexy built for an SSH host or a sandbox,
+// configured one, or the one Prexy built for an SSH host or a sandbox,
 // which is followed by the bridge to the server's socket.
 func (u *upstream) reaches() []string {
 	ep, _ := u.cfg.Target()
@@ -232,8 +232,8 @@ func (p *Proxy) serve(ctx context.Context, listeners []net.Listener) error {
 			sup.run(agentCtx)
 		}()
 	}
-	// A listener that stops accepting while prexy runs has failed: its
-	// upstream can't be reached through prexy any more. Everything is shut
+	// A listener that stops accepting while Prexy runs has failed: its
+	// upstream can't be reached through Prexy any more. Everything is shut
 	// down as on a stop, and the error is returned.
 	var failed error
 	select {
@@ -246,8 +246,8 @@ func (p *Proxy) serve(ctx context.Context, listeners []net.Listener) error {
 	agents.Wait()
 	// Control and data connections are dropped, not closed with a close
 	// frame, on both sides: the upstream then keeps the client's state for a
-	// reconnect, and the client sees a lost connection, as it does when prexy
-	// crashes, and reconnects once prexy is back.
+	// reconnect, and the client sees a lost connection, as it does when Prexy
+	// crashes, and reconnects once Prexy is back.
 	p.life.stop()
 	var wg sync.WaitGroup
 	for _, s := range servers {
@@ -259,7 +259,7 @@ func (p *Proxy) serve(ctx context.Context, listeners []net.Listener) error {
 	}
 	wg.Wait()
 	if !p.life.wait(stopTimeout) {
-		p.log.Warn("connections were still open when prexy stopped")
+		p.log.Warn("connections were still open when Prexy stopped")
 	}
 	for _, ln := range listeners {
 		ln.Close()
@@ -278,8 +278,8 @@ func (p *Proxy) Handler(name string) http.Handler {
 }
 
 // passTypes are the HTTP paths, besides /api/control, passed to the upstream,
-// and the Content-Type prexy gives their responses, whatever the upstream
-// says. /llms.html is not passed: it would be upstream HTML under prexy's
+// and the Content-Type Prexy gives their responses, whatever the upstream
+// says. /llms.html is not passed: it would be upstream HTML under Prexy's
 // origin, and neither the rex CLI nor the control protocol needs it.
 var passTypes = map[string]string{
 	"/api/data": "application/json", // terminal and byte streams, relayed as raw bytes; JSON on errors
@@ -292,7 +292,7 @@ var upgradeHeaders = []string{"Connection", "Upgrade", "Sec-Websocket-Accept", "
 
 // setInert marks a response as inert for a browser: it is not sniffed into
 // another type, runs and loads nothing, and can't be framed or embedded by
-// other origins. On a TCP listener a browser navigation can reach prexy's
+// other origins. On a TCP listener a browser navigation can reach Prexy's
 // loopback origin without any header that tells it from a native client.
 func setInert(h http.Header) {
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -304,7 +304,7 @@ func setInert(h http.Header) {
 // filterResponse reduces an upstream response to what a native client needs.
 // Every header is dropped except the length, or the handshake headers of a
 // protocol switch, so the upstream can't set cookies or other state under
-// prexy's origin, and the Content-Type is prexy's own. Redirects fail: the
+// Prexy's origin, and the Content-Type is Prexy's own. Redirects fail: the
 // client might follow one to a destination the upstream chose.
 func filterResponse(res *http.Response) error {
 	path := res.Request.URL.Path
@@ -383,8 +383,8 @@ func fromBrowser(r *http.Request) (header string, ok bool) {
 	return "", false
 }
 
-// refuse answers a request prexy does not serve, and logs why: a refusal
-// that leaves no trace is hard to tell from a prexy that isn't running. The
+// refuse answers a request Prexy does not serve, and logs why: a refusal
+// that leaves no trace is hard to tell from a Prexy that isn't running. The
 // requests come from local programs, which decide how many there are, so the
 // lines are limited and what they quote of a request is cut short.
 func (u *upstream) refuse(w http.ResponseWriter, r *http.Request, status int, body, reason string) {
@@ -396,13 +396,13 @@ func (u *upstream) refuse(w http.ResponseWriter, r *http.Request, status int, bo
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	setInert(w.Header())
 	if !u.life.enter() {
-		http.Error(w, `{"error":"prexy: stopping"}`, http.StatusServiceUnavailable)
+		http.Error(w, `{"error":"Prexy: stopping"}`, http.StatusServiceUnavailable)
 		return
 	}
 	defer u.life.leave()
 	if !u.unix && !loopbackHost(r.Host) {
 		// Guards against DNS rebinding from a web page in a local browser.
-		u.refuse(w, r, http.StatusForbidden, `{"error":"prexy: unexpected Host"}`,
+		u.refuse(w, r, http.StatusForbidden, `{"error":"Prexy: unexpected Host"}`,
 			"the Host header "+fmt.Sprintf("%q", truncate(r.Host, 128))+" is not a loopback address")
 		return
 	}
@@ -410,7 +410,7 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Refused on every path, same-origin included, before the upstream
 		// is dialed. A browser that sends none of these headers can still
 		// navigate to a document path; what it gets is inert, see setInert.
-		u.refuse(w, r, http.StatusForbidden, `{"error":"prexy: browser requests are not relayed"}`,
+		u.refuse(w, r, http.StatusForbidden, `{"error":"Prexy: browser requests are not relayed"}`,
 			"the request has the header "+header+", which only browsers send, and a TCP listener refuses browsers; if the Rex client sends it, listen on a Unix socket, which no browser can reach")
 		return
 	}
@@ -430,7 +430,7 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer context.AfterFunc(u.life.ctx, cancel)()
 		u.rp.ServeHTTP(&relayWriter{ResponseWriter: w}, r.WithContext(ctx))
 	default:
-		u.refuse(w, r, http.StatusNotFound, "404 page not found", "prexy does not relay this path")
+		u.refuse(w, r, http.StatusNotFound, "404 page not found", "Prexy does not relay this path")
 	}
 }
 
@@ -484,7 +484,7 @@ func (u *upstream) serveControl(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Connection", "Upgrade")
 			w.Header().Set("Upgrade", "websocket")
 		}
-		u.refuse(w, r, status, `{"error":"prexy: /api/control takes WebSocket connections for `+rex.ControlSubprotocol+`"}`, reason)
+		u.refuse(w, r, status, `{"error":"Prexy: /api/control takes WebSocket connections for `+rex.ControlSubprotocol+`"}`, reason)
 		return
 	}
 	// Dial the server before answering, so a client sees an HTTP error if it is unreachable.
@@ -493,7 +493,7 @@ func (u *upstream) serveControl(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	if err != nil {
 		u.edgeLog.log(u.log.Warn, "could not reach upstream", "upstream", u.cfg.Name, "err", err)
-		http.Error(w, `{"error":"prexy: upstream unreachable"}`, http.StatusBadGateway)
+		http.Error(w, `{"error":"Prexy: upstream unreachable"}`, http.StatusBadGateway)
 		return
 	}
 	client, err := websocket.Accept(w, r, &websocket.AcceptOptions{

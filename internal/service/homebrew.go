@@ -5,14 +5,14 @@ import (
 	"strings"
 )
 
-// StableProgram returns the path to record in the LaunchAgent for the prexy
+// StableProgram returns the path to record in the LaunchAgent for the Prexy
 // binary at resolved, a path with its symlinks already resolved.
 //
 // Homebrew installs each version into its own directory,
 // <prefix>/Cellar/prexy/<version>/bin/prexy, and removes it when a newer
 // version is installed. It also keeps <prefix>/opt/prexy pointing at the
 // installed version. For a binary inside a Cellar, StableProgram returns the
-// path through opt, so the LaunchAgent still finds prexy after `brew upgrade`.
+// path through opt, so the LaunchAgent still finds Prexy after `brew upgrade`.
 // The opt path is used only if it resolves to the same file. Every other
 // path is returned unchanged.
 func StableProgram(resolved string) string {

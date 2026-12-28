@@ -13,12 +13,12 @@ import (
 // response passes on the response to a request the client is waiting on,
 // after the checks that request calls for. A response to anything else is
 // dropped: one that nothing asked for, or a second one to a request already
-// answered, by the upstream or by prexy.
+// answered, by the upstream or by Prexy.
 func (r *relay) response(ctx context.Context, m *serverMessage) []byte {
 	upID := m.ID
 	if r.replies.take(upID) {
 		if m.failed() {
-			r.warn("upstream rejected prexy's reply", "error", truncate(string(m.Error), 256))
+			r.warn("upstream rejected Prexy's reply", "error", truncate(string(m.Error), 256))
 		}
 		return nil
 	}
@@ -38,7 +38,7 @@ func (r *relay) response(ctx context.Context, m *serverMessage) []byte {
 			BlockID string `json:"block_id"`
 		}
 		if err := decode(m.Payload, &p); err != nil || checkID(p.BlockID, "block") != nil {
-			// The client must not take a tunnel for created that prexy will not serve.
+			// The client must not take a tunnel for created that Prexy will not serve.
 			r.warn("dropped malformed answer to an SSH agent forward")
 			return r.failResponse(upID)
 		}
@@ -46,7 +46,7 @@ func (r *relay) response(ctx context.Context, m *serverMessage) []byte {
 			// Without a client ID from the welcome there is no one to serve
 			// it for, and a block the upstream gave out before, for a
 			// request that created something else, is not an agent tunnel.
-			r.warn("dropped answer to an SSH agent forward: prexy could not record the tunnel", "block", p.BlockID, "client", truncate(r.me(), 64))
+			r.warn("dropped answer to an SSH agent forward: Prexy could not record the tunnel", "block", p.BlockID, "client", truncate(r.me(), 64))
 			return r.failResponse(upID)
 		}
 		r.note("SSH agent forward created", "block", p.BlockID, "client", r.me())
@@ -77,7 +77,7 @@ type actionResult struct {
 	OrderedAfter  string            `json:"ordered_after,omitempty"`
 }
 
-// maxQueuedActions bounds the client actions prexy checks in one
+// maxQueuedActions bounds the client actions Prexy checks in one
 // client.action result. Each check of a permitted action asks every
 // upstream, and one result can hold tens of thousands of entries. Rex.app
 // queues one or two. Entries past the limit are removed, never allowed.
@@ -92,7 +92,7 @@ type queuedAction struct {
 // filterActionResult checks every client action queued in a client.action
 // result against the upstream's permissions, and maps ordered_after back to
 // the client's request id. The result is rebuilt: an allowed action carries
-// the name and arguments prexy checked, and the others are left out, as are
+// the name and arguments Prexy checked, and the others are left out, as are
 // all past the first maxQueuedActions. It returns nil for a result it can't
 // read.
 func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage) json.RawMessage {

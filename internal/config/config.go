@@ -1,4 +1,4 @@
-// Package config loads prexy's TOML configuration.
+// Package config loads Prexy's TOML configuration.
 package config
 
 import (
@@ -14,12 +14,12 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// Permissions prexy knows. A permission names a client action that an
+// Permissions Prexy knows. A permission names a client action that an
 // upstream may ask the native client to perform.
 var KnownPermissions = map[string]bool{
 	"session.select": true,
 	// ssh-agent forwards this computer's SSH agent into every session of the
-	// host, and allows `rex forward ssh-agent` through prexy.
+	// host, and allows `rex forward ssh-agent` through Prexy.
 	"ssh-agent": true,
 }
 
@@ -41,31 +41,31 @@ type Upstream struct {
 	// Command, instead of Endpoint, is a program whose stdin and stdout carry
 	// one connection to the server, such as
 	// ["sbx", "exec", "box", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock"].
-	// prexy starts it once per connection, without a shell.
+	// Prexy starts it once per connection, without a shell.
 	Command []string `toml:"command"`
 	// SSH, instead of Endpoint or Command, reaches the server on an SSH host.
-	// prexy builds the ssh command and asks the server for its socket.
+	// Prexy builds the ssh command and asks the server for its socket.
 	SSH *SSH `toml:"ssh"`
 	// Sbx, instead of Endpoint or Command, reaches the server in an sbx
-	// sandbox. prexy builds the sbx command and asks the server for its socket.
+	// sandbox. Prexy builds the sbx command and asks the server for its socket.
 	Sbx *Sbx `toml:"sbx"`
 	// Docker, instead of Endpoint or Command, reaches the server in a Docker
-	// container. prexy builds the docker command and asks the server for its
+	// container. Prexy builds the docker command and asks the server for its
 	// socket.
 	Docker *Docker `toml:"docker"`
 	// Socket is the server's Unix socket on the SSH host, in the sandbox or in
 	// the container,
-	// such as /run/user/1000/rex/server.sock. Empty means prexy asks the
+	// such as /run/user/1000/rex/server.sock. Empty means Prexy asks the
 	// `rex` there for it.
 	Socket string `toml:"socket"`
 	// Permissions lists what the upstream may do. Empty denies all.
 	Permissions []string `toml:"permissions"`
 	// SSHAgentSocket is the agent to forward with the ssh-agent permission,
-	// such as 1Password's socket. Empty means prexy's own SSH_AUTH_SOCK.
+	// such as 1Password's socket. Empty means Prexy's own SSH_AUTH_SOCK.
 	SSHAgentSocket string `toml:"ssh_agent_socket"`
-	// MayBeOffline is no longer used and is refused if set: it told prexy
+	// MayBeOffline is no longer used and is refused if set: it told Prexy
 	// to let the other upstreams select sessions while this one was
-	// unreachable, when prexy still asked every upstream before a
+	// unreachable, when Prexy still asked every upstream before a
 	// session.select. The key is kept so that the error can say so.
 	MayBeOffline *bool `toml:"may_be_offline"`
 }
@@ -96,7 +96,7 @@ type Docker struct {
 	Programs
 }
 
-// Programs says where the two programs prexy runs on the server's machine
+// Programs says where the two programs Prexy runs on the server's machine
 // are, for a machine where they aren't on the PATH that a command run
 // through ssh, sbx or docker gets.
 type Programs struct {
@@ -126,7 +126,7 @@ func (p Programs) resolve() (rex, socat string, err error) {
 	return rex, socat, nil
 }
 
-// sshControlDir holds the sockets of the SSH connections prexy shares.
+// sshControlDir holds the sockets of the SSH connections Prexy shares.
 const sshControlDir = "~/.prexy/ssh"
 
 // DefaultPath returns ~/.config/prexy/config.toml, honouring XDG_CONFIG_HOME.
@@ -280,7 +280,7 @@ func checkListen(addr string) error {
 }
 
 // Target returns how to reach the upstream: its endpoint, its command, or
-// the command prexy builds for its SSH host or sandbox.
+// the command Prexy builds for its SSH host or sandbox.
 func (u *Upstream) Target() (Endpoint, error) {
 	set := 0
 	for _, is := range []bool{u.Endpoint != "", u.Command != nil, u.SSH != nil, u.Sbx != nil, u.Docker != nil} {
@@ -315,9 +315,9 @@ func (u *Upstream) Target() (Endpoint, error) {
 			Rex:    rex,
 			Socat:  socat,
 			Scheme: "remote",
-			// BatchMode turns a prompt into an error, since prexy has no
+			// BatchMode turns a prompt into an error, since Prexy has no
 			// terminal. The Control options share one SSH connection between
-			// the many short commands prexy runs; ssh expands the ~ itself.
+			// the many short commands Prexy runs; ssh expands the ~ itself.
 			Command: []string{
 				"ssh", "-T",
 				"-o", "BatchMode=yes",
@@ -396,7 +396,7 @@ func checkArg(s string) error {
 }
 
 // CheckSocketPath checks a path on an SSH host or in a sandbox: the server's
-// socket, or a program prexy runs there. prexy puts the path into a command it runs, and the path may
+// socket, or a program Prexy runs there. Prexy puts the path into a command it runs, and the path may
 // come from the server, which is untrusted. So only an absolute path of
 // letters, digits and . _ + @ - / passes: nothing a remote shell or socat
 // would read as more than a path.

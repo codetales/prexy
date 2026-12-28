@@ -41,7 +41,7 @@ func TestIntegrationUnreachableHostDoesNotBlock(t *testing.T) {
 		stop()
 		<-done
 		if t.Failed() {
-			t.Logf("prexy log:\n%s", tail(logs.String(), 4000))
+			t.Logf("Prexy log:\n%s", tail(logs.String(), 4000))
 		}
 	})
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -50,7 +50,7 @@ func TestIntegrationUnreachableHostDoesNotBlock(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("prexy did not start")
+			t.Fatal("Prexy did not start")
 		}
 	}
 	w := &world{proxy: map[string]*rex.Server{"a": rex.NewServer(config.Endpoint{Scheme: "unix", Path: cfg.Upstreams[0].Listen})}}
