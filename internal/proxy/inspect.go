@@ -55,9 +55,7 @@ func (si *serverInspector) withClient(ctx context.Context, upstream string, fn f
 	if err != nil {
 		// No connection: the host is off, asleep or unreachable, or its
 		// command failed. Past this point a server has answered. This is
-		// also the error when the caller's time ran out during the dial:
-		// only the caller knows how much time the host had, see
-		// Authorizer.peers.
+		// also the error when the caller's time ran out during the dial.
 		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	conn.SetReadLimit(maxOwnMessageBytes)

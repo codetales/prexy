@@ -70,14 +70,11 @@ A server may do nothing unless its `permissions` say so.
 
 | Permission | Grants |
 | --- | --- |
-| `session.select` | The server may switch Rex.app to one of its own sessions. |
+| `session.select` | The server may switch Rex.app to a session it lists as its own. |
 | `ssh-agent` | prexy forwards your SSH agent into every session of that server. This is `ssh -A`, made permanent: read [the exposure](docs/configuration.md#ssh-agent-forwarding) first. |
 
-A server may only select its own sessions, and a session ID doesn't say
-which server it belongs to. So prexy asks every other configured server for
-its sessions before it allows a `session.select`. While one of them can't be
-reached, prexy can't rule out that the session is that server's, and refuses.
-Set `may_be_offline = true` on servers that are often off.
+Before it allows a `session.select`, prexy asks the server for its sessions
+and checks that the session is among them.
 [Details](docs/how-it-works.md#what-sessionselect-requires).
 
 ## Documentation

@@ -50,7 +50,7 @@ func TestFilterActionResult(t *testing.T) {
 }
 
 // One client.action result can queue tens of thousands of actions, each of
-// which would make prexy ask every upstream. Only the first maxQueuedActions
+// which would make prexy ask the upstream for its sessions. Only the first maxQueuedActions
 // are checked. The rest are removed, never allowed, with one log line.
 func TestFilterActionResultCapsQueuedActions(t *testing.T) {
 	auth, cfg, fi := newTestAuth(t, "session.select")
@@ -66,10 +66,8 @@ func TestFilterActionResultCapsQueuedActions(t *testing.T) {
 	if n := len(out.ClientActions); n != maxQueuedActions {
 		t.Errorf("%d of %d queued actions passed, want %d", n, queued, maxQueuedActions)
 	}
-	for _, host := range []string{"a", "b"} {
-		if n := fi.listings(host); n != maxQueuedActions {
-			t.Errorf("host %s was asked for its sessions %d times, want %d", host, n, maxQueuedActions)
-		}
+	if n := fi.listings("a"); n != maxQueuedActions {
+		t.Errorf("the host was asked for its sessions %d times, want %d", n, maxQueuedActions)
 	}
 	if n := logs.count("removed queued client actions past the limit"); n != 1 {
 		t.Errorf("%d log lines about the limit, want 1", n)

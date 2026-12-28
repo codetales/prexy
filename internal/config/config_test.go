@@ -28,7 +28,6 @@ permissions = ["session.select"]
 name = "sandbox"
 listen = "[::1]:7302"
 endpoint = "unix:///tmp/rex-sandbox.sock"
-may_be_offline = true
 
 [[upstream]]
 name = "box"
@@ -40,9 +39,6 @@ command = ["sbx", "exec", "box", "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/
 	}
 	if ep, err := c.Upstreams[2].Target(); err != nil || ep.Scheme != "exec" || ep.Command[0] != "sbx" {
 		t.Fatalf("command upstream: %+v, %v", ep, err)
-	}
-	if c.Upstreams[0].MayBeOffline || !c.Upstreams[1].MayBeOffline {
-		t.Fatalf("may_be_offline: %+v", c.Upstreams)
 	}
 	if len(c.Upstreams) != 3 || !c.Upstreams[0].Allows("session.select") || c.Upstreams[1].Allows("session.select") {
 		t.Fatalf("unexpected config %+v", c)
@@ -106,8 +102,8 @@ func TestLoadErrors(t *testing.T) {
 	tests := map[string]string{
 		"empty":                "",
 		"unknown key":          base + "colour = \"red\"\n",
-		"may_be_offline text":  base + "may_be_offline = \"yes\"\n",
-		"may_be_offline typo":  base + "may_be_ofline = true\n",
+		"may_be_offline":       base + "may_be_offline = true\n",
+		"may_be_offline false": base + "may_be_offline = false\n",
 		"no name":              "[[upstream]]\nlisten = \"127.0.0.1:1\"\nendpoint = \"http://h:1\"\n",
 		"public listen":        strings.Replace(base, "127.0.0.1", "0.0.0.0", 1),
 		"hostname listen":      strings.Replace(base, "127.0.0.1", "example.com", 1),
@@ -145,6 +141,15 @@ func TestLoadErrors(t *testing.T) {
 		if _, err := Load(write(t, body)); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+// may_be_offline is refused with a message that says what to do, not as an
+// unknown key.
+func TestLoadMayBeOfflineSaysWhy(t *testing.T) {
+	_, err := Load(write(t, "[[upstream]]\nname = \"a\"\nlisten = \"127.0.0.1:7301\"\nendpoint = \"http://h:1\"\nmay_be_offline = true\n"))
+	if err == nil || !strings.Contains(err.Error(), "may_be_offline is no longer used") {
+		t.Fatalf("got %v", err)
 	}
 }
 

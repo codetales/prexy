@@ -61,7 +61,7 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 		"principal", truncate(who.Principal.Kind+":"+who.Principal.Display, 128),
 	}
 	if !v.Allowed() {
-		r.warn("refused client action", v.logged(append(attrs, "code", v.Code, "reason", v.Message)...)...)
+		r.warn("refused client action", append(attrs, "code", v.Code, "reason", v.Message)...)
 		r.reply(ctx, p.CallID, v)
 		return nil
 	}
@@ -74,7 +74,7 @@ func (r *relay) perform(ctx context.Context, payload json.RawMessage) json.RawMe
 		r.reply(ctx, p.CallID, deny(codeInternal, "prexy could not pass the request on; nothing was done."))
 		return nil
 	}
-	r.note("allowed client action", v.logged(attrs...)...)
+	r.note("allowed client action", attrs...)
 	return out
 }
 

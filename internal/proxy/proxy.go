@@ -125,7 +125,7 @@ func New(cfg *config.Config, log *slog.Logger, version string) *Proxy {
 		})
 		cfgs = append(cfgs, u)
 	}
-	auth := NewAuthorizer(cfgs, &serverInspector{servers: servers, version: version})
+	auth := NewAuthorizer(&serverInspector{servers: servers, version: version})
 	p := &Proxy{log: log, life: newLifecycle()}
 	for _, u := range cfgs {
 		p.ups = append(p.ups, newUpstream(u, servers[u.Name], auth, log, p.life))

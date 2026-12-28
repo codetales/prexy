@@ -115,11 +115,11 @@ func (r *relay) filterActionResult(ctx context.Context, payload json.RawMessage)
 		}
 		v := r.up.auth.Decide(ctx, r.up.cfg, ActionRequest{Action: a.Action, Args: a.Args})
 		if !v.Allowed() {
-			r.warn("removed queued client action", v.logged("action", truncate(a.Action, 64), "code", v.Code, "reason", v.Message)...)
+			r.warn("removed queued client action", "action", truncate(a.Action, 64), "code", v.Code, "reason", v.Message)
 			continue
 		}
 		if b := r.encode(queuedAction{Action: a.Action, Args: v.Args}); b != nil {
-			r.note("allowed queued client action", v.logged("action", truncate(a.Action, 64))...)
+			r.note("allowed queued client action", "action", truncate(a.Action, 64))
 			kept = append(kept, b)
 		}
 	}

@@ -12,14 +12,10 @@ refusal, a drop or a closed connection.
 | Client requests waiting for the server's response, per connection | 1024 | prexy answers further requests itself with `conflict`, status 409. |
 | prexy's own `client.reply` requests waiting for a response, per connection | 256 | The oldest is forgotten; its response is dropped. |
 | Separate runs of dropped events remembered, per connection | 1024 | The older half is forgotten. The `seq` of a response that old may then be too low, never too high. |
-| IDs in one answer to prexy's own queries (sessions, windows, blocks) | 1024 | The answer is refused whole. For sessions, the host counts as invalid: `session.select` is refused on it and on every other host. |
-| Session IDs remembered per host | 4096 | IDs no longer listed are forgotten, and `session.select` is refused on the other hosts for the next hour. |
-| How long a session ID is remembered after its host stops listing it | 1 hour | |
-| Age of an unreachable host's last session list | 2 minutes | Older: `session.select` is refused on the other hosts, unless the host has `may_be_offline`. |
+| IDs in one answer to prexy's own queries (sessions, windows, blocks) | 1024 | The answer is refused whole, and with it the `session.select` that needed it. |
 | Time for the requesting host to list its sessions | 2 seconds | The request is refused. |
-| Time for another host to list its sessions | 2 seconds | Not connected in time: unreachable. Connected but no answer: invalid. Fewer than 2 seconds left of the authorization: invalid. |
 | Time for one authorization, queries included | 5 seconds | The request is refused. |
-| Authorizations that ask the hosts, per requesting host | 32 at once, then 1 per second | The request is refused, and no host is asked. |
+| Authorizations that ask the requesting host, per host | 32 at once, then 1 per second | The request is refused, and the host is not asked. |
 | Queued actions checked in one `client.action` result | 16 | The rest are removed. |
 | Log lines a host can cause about dropped or refused messages | 60 at once, then 1 per 10 seconds | Lines are left out and counted. Separate limits of the same size apply to lines about allowed actions, about SSH agent forwarders starting and exiting, and about HTTP requests that prexy refused or the host failed. |
 | SSH agent forwarders | 32 per host | Further sessions wait; prexy retries every 5 seconds. |

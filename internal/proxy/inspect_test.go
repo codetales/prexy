@@ -262,14 +262,13 @@ func (u *stallingUpstream) server(t *testing.T) *rex.Server {
 	return rex.NewServer(config.Endpoint{Scheme: "http", Host: strings.TrimPrefix(srv.URL, "http://")})
 }
 
-// stallingAuth is an Authorizer over host a, which may select sessions, and
-// host b, each a stallingUpstream that prexy really connects to.
-func stallingAuth(t *testing.T, a, b *stallingUpstream, bMayBeOffline bool) (*Authorizer, *config.Upstream) {
+// stallingAuth is an Authorizer over host a, which may select sessions and
+// is a stallingUpstream that prexy really connects to.
+func stallingAuth(t *testing.T, a *stallingUpstream) (*Authorizer, *config.Upstream) {
 	t.Helper()
 	ua := &config.Upstream{Name: "a", Permissions: []string{"session.select"}}
-	ub := &config.Upstream{Name: "b", MayBeOffline: bMayBeOffline}
-	si := &serverInspector{servers: map[string]*rex.Server{"a": a.server(t), "b": b.server(t)}}
-	return NewAuthorizer([]*config.Upstream{ua, ub}, si), ua
+	si := &serverInspector{servers: map[string]*rex.Server{"a": a.server(t)}}
+	return NewAuthorizer(si), ua
 }
 
 func timedDecide(auth *Authorizer, up *config.Upstream, sessionID string) (Verdict, time.Duration) {
@@ -278,86 +277,39 @@ func timedDecide(auth *Authorizer, up *config.Upstream, sessionID string) (Verdi
 	return v, time.Since(start)
 }
 
-// Host a claims a session of host b, lists it at once, and never answers the
-// close frame of prexy's query. Waiting for that answer once took the whole
-// time of the decision, so that host b, online and quick, was never asked
-// and counted as offline. Host b is asked, and the claim is refused: whether
-// host b may be offline and was never listed, or was listed before it made
-// the session.
-func TestDecideRequesterIgnoringCloseDoesNotStarvePeers(t *testing.T) {
-	for _, mayBeOffline := range []bool{true, false} {
-		a := &stallingUpstream{sessions: []string{sessA}}
-		b := &stallingUpstream{sessions: []string{sessB}}
-		auth, ua := stallingAuth(t, a, b, mayBeOffline)
-		if !mayBeOffline {
-			// An earlier decision listed host b.
-			if v, _ := timedDecide(auth, ua, sessA); !v.Allowed() || v.Peers != "b=live" {
-				t.Fatalf("first decide: %+v", v)
-			}
-		}
-		const made = "session:0193a1b2-0000-7000-8000-00000000beef"
-		b.set(func(b *stallingUpstream) { b.sessions = append(b.sessions, made) })
-		a.set(func(a *stallingUpstream) { a.sessions = append(a.sessions, made); a.ignoreClose = true })
-		dials := b.dialed()
-		v, d := timedDecide(auth, ua, made)
-		if v.Allowed() || v.Code != codeRefused || v.Peers != "b=live" {
-			t.Errorf("may be offline %v: %+v, want refused with host b asked", mayBeOffline, v)
-		}
-		if b.dialed() != dials+1 {
-			t.Errorf("may be offline %v: host b was not asked", mayBeOffline)
-		}
-		if d > time.Second {
-			t.Errorf("may be offline %v: the decision took %v, waiting for host a's goodbye", mayBeOffline, d.Round(time.Millisecond))
-		}
-	}
-}
-
-// The same claim with timing alone: host a holds back its own listing, to
-// leave host b, which takes a while to connect to, too little of the
-// decision's time. Within its own time host a changes nothing: host b still
-// has all of its own. Past it, the decision is a refusal.
-func TestDecideRequesterStallingListingDoesNotStarvePeers(t *testing.T) {
-	const made = "session:0193a1b2-0000-7000-8000-00000000beef"
-	// The real time limits, scaled down.
-	const whole, own = 2 * time.Second, 800 * time.Millisecond
-	for _, mayBeOffline := range []bool{true, false} {
-		for _, listDelay := range []time.Duration{own - 400*time.Millisecond, whole - 150*time.Millisecond} {
-			a := &stallingUpstream{sessions: []string{sessA}}
-			b := &stallingUpstream{sessions: []string{sessB}, acceptDelay: 200 * time.Millisecond}
-			auth, ua := stallingAuth(t, a, b, mayBeOffline)
-			auth.decideTimeout, auth.ownTimeout, auth.peerTimeout = whole, own, own
-			if !mayBeOffline {
-				if v, _ := timedDecide(auth, ua, sessA); !v.Allowed() || v.Peers != "b=live" {
-					t.Fatalf("first decide: %+v", v)
-				}
-			}
-			b.set(func(b *stallingUpstream) { b.sessions = append(b.sessions, made) })
-			a.set(func(a *stallingUpstream) { a.sessions = append(a.sessions, made); a.listDelay = listDelay })
-			v, d := timedDecide(auth, ua, made)
-			if v.Allowed() {
-				t.Errorf("may be offline %v, host a lists after %v: allowed host b's session, peers %q", mayBeOffline, listDelay, v.Peers)
-			}
-			if listDelay < own && (v.Code != codeRefused || v.Peers != "b=live") {
-				t.Errorf("may be offline %v, host a lists after %v: %+v, want refused with host b asked", mayBeOffline, listDelay, v)
-			}
-			if d > whole+time.Second {
-				t.Errorf("may be offline %v, host a lists after %v: the decision took %v", mayBeOffline, listDelay, d.Round(time.Millisecond))
-			}
-		}
-	}
-}
-
-// Another host that never answers the close frame of prexy's query does not
-// hold up the decisions of the others.
-func TestDecidePeerIgnoringCloseDoesNotStall(t *testing.T) {
-	a := &stallingUpstream{sessions: []string{sessA}}
-	b := &stallingUpstream{sessions: []string{sessB}, ignoreClose: true}
-	auth, ua := stallingAuth(t, a, b, false)
+// A host that lists its sessions at once and never answers the close frame
+// of prexy's query does not hold up its decision: prexy doesn't wait for
+// the goodbye.
+func TestDecideRequesterIgnoringCloseDoesNotStall(t *testing.T) {
+	a := &stallingUpstream{sessions: []string{sessA}, ignoreClose: true}
+	auth, ua := stallingAuth(t, a)
 	v, d := timedDecide(auth, ua, sessA)
-	if !v.Allowed() || v.Peers != "b=live" {
-		t.Fatalf("%+v, want allowed with host b asked", v)
+	if !v.Allowed() {
+		t.Fatalf("%+v, want allowed", v)
 	}
 	if d > time.Second {
-		t.Errorf("host b held the decision for %v", d.Round(time.Millisecond))
+		t.Errorf("the decision took %v, waiting for host a's goodbye", d.Round(time.Millisecond))
+	}
+}
+
+// A host that holds back its listing is refused once its time for it is up,
+// and the decision ends then.
+func TestDecideRequesterStallingListingIsRefused(t *testing.T) {
+	// The real time limits, scaled down.
+	const whole, own = 2 * time.Second, 800 * time.Millisecond
+	for _, tt := range []struct {
+		listDelay time.Duration
+		allowed   bool
+	}{{own - 400*time.Millisecond, true}, {whole - 150*time.Millisecond, false}} {
+		a := &stallingUpstream{sessions: []string{sessA}, listDelay: tt.listDelay}
+		auth, ua := stallingAuth(t, a)
+		auth.decideTimeout, auth.ownTimeout = whole, own
+		v, d := timedDecide(auth, ua, sessA)
+		if v.Allowed() != tt.allowed {
+			t.Errorf("host a lists after %v: %+v, want allowed %v", tt.listDelay, v, tt.allowed)
+		}
+		if d > own+time.Second {
+			t.Errorf("host a lists after %v: the decision took %v", tt.listDelay, d.Round(time.Millisecond))
+		}
 	}
 }

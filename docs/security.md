@@ -39,8 +39,8 @@ from documentation; [manual-checklist.md](manual-checklist.md) confirms it.
 | `carriers` in the welcome | Points the client at another port (QUIC) that bypasses prexy. | The welcome is rebuilt from the revision-31 fields without `carriers` and `features`. Unknown fields are not copied. |
 | Unknown message, event, session-event and block-event types | New client-execution mechanisms. | Dropped (fail closed). Nothing is forwarded before a valid welcome at revision 31, so the server only sends revision-31 shapes. |
 | Ambiguous JSON | The server passes `client.perform` arguments on byte for byte, so any process on it can send a key twice, or in another case. A client that reads the first key where prexy read the last would act on a value prexy never checked. | Every message from the server is read strictly: a repeated key at any depth, or a key that differs only in case from a field prexy reads, makes the message unreadable. Unreadable requests are refused with `bad_request`, unreadable responses are replaced by a local error, the rest is dropped. |
-| Cross-host confusion | Session IDs don't say which server they belong to, so server A could name server B's session. | Checked live against the requester and against every other configured upstream. When prexy can't tell whose a session is, it refuses. See [Host isolation](#host-isolation). |
-| Stalling | A server that claims another server's session could hold back its own answers, or never finish closing prexy's query connection, until the decision's time is nearly up. The other servers' connections then fail for lack of time, which looks as if they were offline. | The requester and every other upstream each have 2 seconds of their own out of the decision's 5. An upstream counts as unreachable only if it had all of its 2 seconds. A decision that is out of time is refused. prexy never waits for a server to finish closing one of its own connections. |
+| Cross-host confusion | Session IDs don't say which server they belong to, so server A could name server B's session. | The session must be in the requester's own list, fetched for the decision. A server that lists another server's session ID as its own is not caught: see [Known gaps](#known-gaps). |
+| Stalling | A server could hold back its answers to prexy's queries, or never finish closing prexy's query connection, to hold a decision open. | The requester has 2 seconds to list its sessions, out of the decision's 5. A decision that is out of time is refused. prexy never waits for a server to finish closing one of its own connections. |
 | Unsolicited and repeated responses | A response the client isn't waiting for, or a second answer to one request, could be taken for the result of another. | A response is delivered only to a waiting request, once. A request id the client reuses while it waits closes the connection. |
 | Sequence numbers | Dropped events would show as gaps, and a forged `seq` could make the client skip an event. | prexy numbers the events it delivers itself. A server `seq` that doesn't rise closes the connection. A response's `seq` is translated, and is never too high. |
 | Redirects | A redirect could point prexy, or the client, at a destination the server chose, such as a service only reachable from your Mac. | Never followed on control connections, never relayed on the other paths (502). |
@@ -73,24 +73,20 @@ change to the relay, has to keep them. Each names where it lives.
    letters, digits and hyphens, at most 128 bytes in all.
 5. **Limits never turn into allows.** A timeout, a full table, a list that is
    too long or a query that fails ends in a refusal, a drop or a closed
-   connection. Forgetting something must not make it look absent: see
-   `incompleteUntil` in `policy.go`.
+   connection.
 6. **A decision that ran out of time is a refusal.** `Decide` bounds every
    decision (5 seconds) and checks the time after the last lookup: when it is
    up, the verdict is a refusal, whatever the lookups returned. A lookup that
-   was cut short looks like a host that is offline, or like an empty answer.
+   was cut short can look like an empty answer.
    A new check must make its lookups with the context `Decide` gives it.
-7. **Each host answers on its own time.** The requester has 2 seconds to list
-   its sessions, and every other host 2 seconds of its own. A host counts as
-   unreachable only if it had all of that time (`peers` in `policy.go`).
-   Otherwise the host that answers slowest, or the requester, would decide
-   how the others are judged. prexy never waits for a host to finish closing
-   one of prexy's own connections.
-8. **Decisions are rationed.** A host gets 32 decisions that ask the hosts
-   at once, and one more per second. Past that, and past the first 16
+7. **A host's time is bounded.** The requester has 2 seconds to list its
+   sessions. prexy never waits for a host to finish closing one of prexy's
+   own connections.
+8. **Decisions are rationed.** A host gets 32 decisions that ask it at
+   once, and one more per second. Past that, and past the first 16
    actions queued in one `client.action` result, prexy refuses or removes
    without asking. Nothing is cached to save queries: a decision that is
-   made asks every host anew.
+   made asks the host anew.
 
 ### Reading and rebuilding
 
@@ -123,26 +119,13 @@ change to the relay, has to keep them. Each names where it lives.
 
 ### Host isolation
 
-14. **A session belongs to the requester, and to nobody else.** A session ID
-    that an action names, in its arguments or its envelope, must be in the
-    requesting host's session list as fetched for this decision. No other
-    configured host may list it now, or have listed it within the hour after
-    it first went missing from that host's list. Windows and blocks must be
-    in that session, as the requesting host reports it now.
-15. **Not knowing is a refusal.** For each other host, a decision knows its
-    sessions in one of four states:
-
-    | State | Meaning | Decision |
-    | --- | --- | --- |
-    | live | It listed its sessions for this decision. | Used. |
-    | cached | It could not be reached; it listed its sessions earlier. | Used if at most 2 minutes old, or at any age if the host has `may_be_offline`. Otherwise refused. |
-    | unknown | It could not be reached and has not listed its sessions since prexy started. | Refused, unless the host has `may_be_offline`. |
-    | invalid | It was reached and gave no usable list: malformed, an invalid or repeated ID, more than 1024 sessions, or no answer in time. Or it was not reached, and did not have its full 2 seconds. | Refused, always. |
-
-    Unreachable means only that no connection could be made in the host's
-    own 2 seconds. A host that answers badly is never treated as a host
-    that is off, so it can't make its sessions look like nobody's. Neither
-    is a host that prexy had no time left to ask (invariant 7).
+14. **A session is one the requester lists.** A session ID that an action
+    names, in its arguments or its envelope, must be in the requesting
+    host's session list as fetched for this decision. Windows and blocks
+    must be in that session, as the requesting host reports it now.
+15. **The other hosts are not asked.** Whether another configured host has
+    a session of the same ID is not checked, so a host that is off holds
+    nothing up. See [Known gaps](#known-gaps) for what this leaves open.
 16. **Cross-server calls stay off.** `client_call_requested` is always
     refused, and `servers`/`server` are removed from the client's
     `client.action`.
@@ -169,8 +152,7 @@ change to the relay, has to keep them. Each names where it lives.
 ### Evidence
 
 20. **Decisions are logged.** Refusals and allowed actions are logged with
-    the host, action, requester and reason, and with how each other host was
-    checked (`peers=…`). The lines one host can cause are rate-limited, with
+    the host, action, requester and reason. The lines one host can cause are rate-limited, with
     separate budgets for refusals and for allowed actions, and a count of
     the lines left out. Every log line whose frequency a host decides goes
     through a limiter (`warn` and `note` in `relay.go`), or carries a
@@ -283,27 +265,18 @@ off is believed to allow all of them.
   stays for 10 minutes after its last use, also after prexy stops. Any
   process running as you can run commands on the host over it without
   logging in again, as it can with your key or agent.
-- **A host can block `session.select` on the other hosts.** prexy refuses
-  when it can't tell whose a session is, so a host stops the others by:
-  - being unreachable for more than 2 minutes after its last listing, or
-    since prexy started (the default; `may_be_offline` changes it);
-  - answering prexy's session query badly or not in time;
-  - listing more than 1024 sessions;
-  - listing so many different sessions over time that prexy forgets some
-    (more than 4096 remembered; this clears an hour after it stops);
-  - claiming another host's session IDs, which blocks those sessions.
-
-  This costs navigation only. Refusals name the host in the way.
-- **Sessions prexy hasn't seen yet.** While another host can't be reached and
-  prexy goes by its last list (within 2 minutes, or at any age with
-  `may_be_offline`), a session that host created after that list is unknown
-  to prexy. A second host that knows the ID and lists it as its own could
-  then select it. The same holds for a `may_be_offline` host that has never
-  listed its sessions.
-- **Your local server's sessions aren't known to prexy.** prexy relies on
-  session IDs being unguessable (UUIDv7) for sessions it never sees. It also
-  relies on Rex.app routing `session.select` to the server whose connection
-  asked; checklist item 3 verifies this.
+- **A host can list a session that isn't its own.** prexy takes a host's
+  session list as the host's word and does not ask the other hosts. A host
+  with `session.select` that learns the ID of a session on another server,
+  proxied or not, can list it and ask to select it, and prexy allows the
+  request. Two things stand against that: session IDs are unguessable
+  (UUIDv7), and Rex.app is expected to route `session.select` to the server
+  whose connection asked, where the session doesn't exist; checklist item 3
+  verifies this. Until 2026-12 prexy also asked every other configured
+  host; that check was removed because one host being off, or misbehaving,
+  blocked `session.select` on all the others.
+- **Your local server's sessions aren't known to prexy.** The same holds
+  for them as for another proxied host's.
 - **TCP listeners accept every local user and process.** prexy warns about
   each one at startup. A browser that sends neither `Origin` nor a
   `Sec-Fetch-*` header can still load `/llms.txt` or `/api/help` from a TCP
@@ -326,11 +299,12 @@ off is believed to allow all of them.
   did not create the tunnel. Hosts without `ssh-agent` can't do this.
   Blocks created by other means than `session.new_block`, or more than 1024
   blocks ago, are not known to prexy as "not an agent tunnel".
-- **A host can make prexy query the others.** Each decision on a permitted
-  action connects to every configured upstream. A host with `session.select`
-  can cause 32 such rounds at once and one per second after, each a process
-  per `ssh`, `sbx`, `docker` or `command` upstream. A host that stalls can also hold each of its own
-  decisions for up to 5 seconds, and another host's for up to 2.
+- **A host can make prexy query it.** Each decision on a permitted
+  action connects to the host that asked. A host with `session.select` can
+  cause 32 such decisions at once and one per second after, each a few
+  processes if it is an `ssh`, `sbx`, `docker` or `command` upstream. A
+  host that stalls can also hold each of its own decisions for up to 5
+  seconds.
 - **Log lines can be left out.** A host that floods prexy with refused
   requests gets 60 lines at once and then one per 10 seconds. The lines left
   out are counted, not shown. Allowed actions have their own budget, so a
@@ -403,7 +377,7 @@ have not been tried with the real Rex.app.
 - **Time limits against real hosts.** Whether 2 seconds is enough for a
   host behind a slow command, such as `ssh` without connection sharing,
   to list its sessions. If not, `session.select` is refused with `internal`
-  for that host, or with a message that names it for the others.
+  for that host.
   For an `ssh`, `sbx` or `docker` host, the first connection also waits for
   the host to name its socket. The question carries on after the 2 seconds,
   so the next attempt finds the answer.

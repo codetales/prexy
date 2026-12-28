@@ -47,8 +47,8 @@ Malformed traffic is handled so that nobody waits on it:
 Refusals use the error codes of Rex's `client.reply`:
 
 - `refused` for actions the host isn't permitted, for sessions that aren't
-  the host's, when prexy can't tell whose a session is, and when the host
-  asks for more actions than prexy decides on in a short time.
+  the host's, and when the host asks for more actions than prexy decides on
+  in a short time.
 - `bad_request` for malformed arguments to a permitted action.
 - `not_found` for a window outside the session.
 - `internal` when prexy could not ask the host itself for its sessions,
@@ -67,54 +67,27 @@ request to `/api/control` that isn't a control handshake (426 or 400).
 
 ### What `session.select` requires
 
-Session IDs don't say which server they belong to, so before allowing
-`session.select` prexy checks the request over short connections of its own:
+Before allowing `session.select`, prexy checks the request over short
+connections of its own to the requesting server:
 
 - The arguments are `session_id` and, optionally, `window_id`, and nothing
   else.
 - The session must be in the requesting server's `session.list` now.
-- No other configured upstream may list the same session ID, now or within
-  the hour after it first stopped listing it.
-- prexy must know every other upstream's sessions well enough to say so. If
-  it doesn't, it refuses, and the message names the host in the way.
 - A `window_id` must be one of the session's windows.
 - The envelope's `session_id` and `block_id` must belong to that server too.
 
-How well prexy knows another upstream's sessions is one of four states:
+The list is the server's own word. prexy does not ask the other configured
+servers whether a session is theirs, so a server that is off holds nothing
+up. A server that lists another server's session ID as its own passes this
+check; [Security](security.md#known-gaps) says what that rests on.
 
-| State | Meaning | Decision |
-| --- | --- | --- |
-| live | The upstream listed its sessions for this decision. | Used. |
-| cached | It can't be reached now, and listed its sessions earlier. | Used if the list is at most 2 minutes old. Refused if older. |
-| unknown | It can't be reached and hasn't listed its sessions since prexy started. | Refused. |
-| invalid | It was reached, but gave no usable list: malformed, more than 1024 sessions, or no answer in time. Or it was not reached, and the decision had less than 2 seconds left for it. | Always refused. |
-
-A decision has 5 seconds, and the servers share them by rule. The requesting
-server has 2 seconds to list its sessions. Every other upstream then has 2
-seconds of its own, and they are asked at the same time. What is left,
-about a second, is for the session's windows and blocks. So a requester that
-stalls can't use up the time prexy needs to ask the others: an upstream
-counts as unreachable only if it had its full 2 seconds. A decision that is
-not made within the 5 seconds is refused, whatever prexy had found by then.
+A decision has 5 seconds. The server has 2 of them to list its sessions; the
+rest is for the session's windows and blocks. A decision that is not made
+within the 5 seconds is refused, whatever prexy had found by then.
 
 A host gets 32 decisions at once and one more every second. Past that prexy
-refuses without asking any server. Every decision that is made asks every
-upstream anew; nothing is cached to save queries.
-
-The cost is availability. prexy asks an upstream for its sessions only when a
-decision needs them. So while one configured upstream can't be reached,
-`session.select` is refused on every other host, except within 2 minutes of
-that upstream's last listing. An upstream that has not answered since prexy
-started blocks the others until it answers once.
-
-For a host that is often off, set `may_be_offline = true` on it. While it
-can't be reached, prexy then goes by its last list at any age, or by nothing
-if there is none. The price: sessions that host created since its last
-listing are unknown to prexy. `may_be_offline` never excuses the invalid
-state.
-
-Each decision's log line says how each other upstream was checked, such as
-`peers="Devbox=live Lab=cached(41s)"`.
+refuses without asking the server. Every decision that is made asks the
+server anew; nothing is cached to save queries.
 
 See [docs/security.md](security.md) for what prexy does and doesn't
 protect against.

@@ -16,7 +16,6 @@ Unknown keys are an error.
 | `socket` | no | With `ssh`, `sbx` or `docker`: the server's Unix socket on its machine. Default: prexy asks the `rex` there. |
 | `permissions` | no | What the upstream may do: `"session.select"`, `"ssh-agent"`. Empty or missing denies everything. |
 | `ssh_agent_socket` | no | The agent to forward with `ssh-agent`: an absolute path, or one starting with `~/`. Default: prexy's own `SSH_AUTH_SOCK`. Needs the `ssh-agent` permission. |
-| `may_be_offline` | no | `true` lets the other upstreams' `session.select` proceed while this one can't be reached. Default `false`. See [What `session.select` requires](how-it-works.md#what-sessionselect-requires). |
 
 ```toml
 # Preferred: an SSH host, a sandbox or a container. prexy runs `ssh`, `sbx`
@@ -27,7 +26,6 @@ name = "Devbox"                        # shown in logs and refusals
 listen = "~/.prexy/devbox.sock"        # a Unix socket: only your user can connect
 ssh = { host = "devbox" }              # a Host from ~/.ssh/config
 permissions = ["session.select"]       # empty or missing: deny everything
-may_be_offline = true                  # often off: don't block the others meanwhile
 
 [[upstream]]
 name = "Sandbox"
@@ -52,6 +50,9 @@ name = "Lab"
 listen = "~/.prexy/lab.sock"
 endpoint = "http://lab.local:7297"
 ```
+
+`may_be_offline` is no longer a key. prexy stops with an error that says so
+if a configuration still has it: remove the line.
 
 prexy reads the configuration once, at start. After a change, run
 `prexy start` to restart the service.

@@ -125,11 +125,11 @@ Add a second proxied host, `other`, with `permissions = ["session.select"]`.
     `rex -C APP do session.select session_id=<a session on other>` is
     refused, with "that session is not a session of host "sandbox"".
 23. **A host that is off.** Stop `other`'s Rex server, or make it
-    unreachable, and wait more than 2 minutes. Repeat step 3. It is refused,
-    and the message names `other`. prexy's log line carries
-    `peers="other=cached(…)"` or `peers="other=unknown"`.
-24. **`may_be_offline`.** Set `may_be_offline = true` on `other`, restart
-    prexy, and repeat step 23. Step 3 now succeeds while `other` is off.
+    unreachable. Repeat step 3. It still succeeds: one host being off does
+    not hold up the others.
+24. **`may_be_offline` in an old configuration.** Add `may_be_offline = true`
+    to an upstream and run `prexy setup`. It stops with an error that says
+    the key is no longer used.
 
 ## Limits (new)
 
