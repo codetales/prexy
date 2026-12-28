@@ -13,7 +13,7 @@ import (
 // maxListedIDs bounds the sessions, windows or blocks in one answer to a
 // query. A longer list is refused whole, like a malformed one: a list cut
 // short would make something that exists look absent. It is the limit the
-// SSH agent watcher puts on a session snapshot, and far more than a host a
+// SSH agent watcher puts on a session snapshot, and far more than an upstream a
 // person works on holds.
 const maxListedIDs = maxSnapshotSessions
 
@@ -53,7 +53,7 @@ func (si *serverInspector) withClient(ctx context.Context, upstream string, fn f
 	defer cancel()
 	conn, err := srv.DialControl(ctx, false)
 	if err != nil {
-		// No connection: the host is off, asleep or unreachable, or its
+		// No connection: the upstream is off, asleep or unreachable, or its
 		// command failed. Past this point a server has answered. This is
 		// also the error when the caller's time ran out during the dial.
 		return fmt.Errorf("%w: %v", ErrUnreachable, err)

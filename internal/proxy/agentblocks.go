@@ -10,7 +10,7 @@ import (
 // client and block IDs, so without them it decides how much Prexy keeps.
 const (
 	// maxAgentTunnels is far more than the tunnels in use at once: one per
-	// forwarder, and a host runs at most maxAgentForwardersPerHost of Prexy's
+	// forwarder, and an upstream runs at most maxAgentForwardersPerUpstream of Prexy's
 	// own plus those started by hand.
 	maxAgentTunnels = 256
 	// maxTunnelClients is how many clients one tunnel is remembered for: the
@@ -37,7 +37,7 @@ const (
 //
 // Tunnels are kept by client ID and not by connection, because a resumed
 // client is a new connection with the old ID that sends nothing Prexy could
-// go by. The upstream issues client IDs too, so it decides which of a host's
+// go by. The upstream issues client IDs too, so it decides which of an upstream's
 // connections count as a tunnel's client; see docs/security.md.
 //
 // Nothing tells Prexy that a tunnel is gone, so entries are bounded by number

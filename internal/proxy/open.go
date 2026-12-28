@@ -26,15 +26,15 @@ func checkOpen(ctx context.Context, a *Authorizer, up *config.Upstream, req Acti
 	switch {
 	case u.Scheme == "file":
 		if !p.File {
-			return deny(codeRefused, "Prexy: host %q is not permitted to open file URLs; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: upstream %q is not permitted to open file URLs; nothing was done.", up.Name)
 		}
 	case loopback:
 		if !p.AllowsLocalhost(u.Scheme, u.Origin.Port) {
-			return deny(codeRefused, "Prexy: host %q is not permitted to open that localhost port; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: upstream %q is not permitted to open that localhost port; nothing was done.", up.Name)
 		}
 	default:
 		if !p.AllowsWeb(u.Scheme, u.Origin, u.Path()) {
-			return deny(codeRefused, "Prexy: the URL does not match the open policy for host %q; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: the URL does not match the open policy for upstream %q; nothing was done.", up.Name)
 		}
 	}
 
@@ -49,7 +49,7 @@ func checkOpen(ctx context.Context, a *Authorizer, up *config.Upstream, req Acti
 		found, ok := a.forwards.Load(forwardKey{up, u.Origin.Port})
 		fwd, _ := found.(liveForward)
 		if !ok || outOfTime(fwd.ctx) {
-			return deny(codeRefused, "Prexy: there is no active local forward for that port on host %q; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: there is no active local forward for that port on upstream %q; nothing was done.", up.Name)
 		}
 		deliver = u.Forwarded(fwd.addr)
 	}

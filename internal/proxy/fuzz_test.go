@@ -193,8 +193,8 @@ func onlyKeys(t *testing.T, what string, obj map[string]json.RawMessage, names .
 }
 
 // checkSelectArgs fails the test unless args are arguments of session.select
-// that the test's Authorizer allows host a: exactly a session of host a's
-// that is not host b's, and at most a window of that session.
+// that the test's Authorizer allows upstream a: exactly a session of upstream a's
+// that is not upstream b's, and at most a window of that session.
 func checkSelectArgs(t *testing.T, args json.RawMessage) {
 	t.Helper()
 	if _, dup, _ := repeatedKey(args); dup {
@@ -204,7 +204,7 @@ func checkSelectArgs(t *testing.T, args json.RawMessage) {
 	onlyKeys(t, "arguments", obj, "session_id", "window_id")
 	sid := text(t, "session_id", obj["session_id"])
 	if sid != sessA && sid != sessA2 {
-		t.Fatalf("session %q is not one of host a's alone", sid)
+		t.Fatalf("session %q is not one of upstream a's alone", sid)
 	}
 	if wid, ok := obj["window_id"]; ok {
 		if w := text(t, "window_id", wid); (sid == sessA && w != winA) || (sid == sessA2 && w != winA2) {
@@ -285,7 +285,7 @@ func checkActionResult(t *testing.T, payload json.RawMessage) {
 	}
 }
 
-// fuzzRelay returns a relay as for host a of newTestAuth, whose refusals go to
+// fuzzRelay returns a relay as for upstream a of newTestAuth, whose refusals go to
 // an upstream that reads and forgets them.
 func fuzzRelay(f *testing.F) func(t *testing.T) *relay {
 	near, far := wsPair(f)
@@ -595,7 +595,7 @@ func FuzzFromServer(f *testing.F) {
 }
 
 // A session.select that the Authorizer allows carries exactly the arguments
-// the upstream sent, and they name host a's own session and window.
+// the upstream sent, and they name upstream a's own session and window.
 func FuzzSessionSelectArgs(f *testing.F) {
 	for _, seed := range []string{
 		`{"session_id":"` + sessA + `"}`, `{"session_id":"` + sessA + `","window_id":"` + winA + `"}`,

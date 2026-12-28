@@ -216,7 +216,7 @@ func (r *relay) fromServer(ctx context.Context, data []byte) ([]byte, error) {
 	}
 	switch m.Type {
 	case "welcome":
-		err := &closeError{websocket.StatusProtocolError, "the host sent a second welcome"}
+		err := &closeError{websocket.StatusProtocolError, "the upstream sent a second welcome"}
 		r.warn("refused upstream welcome", "reason", err)
 		return nil, err
 	case "response":

@@ -75,7 +75,7 @@ type welcomeMessage struct {
 func (r *relay) welcome(data []byte) ([]byte, error) {
 	var w welcomeMessage
 	if err := decodeMessage(data, &w); err != nil || w.Type != "welcome" || w.Protocol != rex.ControlSubprotocol {
-		return nil, &closeError{websocket.StatusProtocolError, "the host did not start with a valid welcome"}
+		return nil, &closeError{websocket.StatusProtocolError, "the upstream did not start with a valid welcome"}
 	}
 	if w.APIRevision != rex.APIRevision {
 		return nil, &closeError{websocket.StatusPolicyViolation, fmt.Sprintf("no common API revision: Prexy needs %d, the connection uses %d", rex.APIRevision, w.APIRevision)}

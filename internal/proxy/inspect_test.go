@@ -153,7 +153,7 @@ func TestInspectorFailsClosed(t *testing.T) {
 			if err == nil || ids != nil {
 				t.Fatalf("got %d sessions, %v", len(ids), err)
 			}
-			// It was reached, so it is not a host that is merely offline.
+			// It was reached, so it is not an upstream that is merely offline.
 			if errors.Is(err, ErrUnreachable) {
 				t.Errorf("error %q counts as unreachable", err)
 			}
@@ -164,7 +164,7 @@ func TestInspectorFailsClosed(t *testing.T) {
 	}
 }
 
-// Only a host Prexy can't connect to counts as unreachable.
+// Only an upstream Prexy can't connect to counts as unreachable.
 func TestInspectorUnreachable(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())
 	addr := strings.TrimPrefix(gone.URL, "http://")
@@ -187,14 +187,14 @@ func TestInspectorUnreachable(t *testing.T) {
 			t.Errorf("%s: %d sessions, %v; want ErrUnreachable", name, len(ids), err)
 		}
 	}
-	// A host that hangs counts too, once the query's time is up.
+	// An upstream that hangs counts too, once the query's time is up.
 	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	t.Cleanup(func() { hang.CloseClientConnections(); hang.Close() })
 	si := &serverInspector{servers: map[string]*rex.Server{"a": rex.NewServer(config.Endpoint{Scheme: "http", Host: strings.TrimPrefix(hang.URL, "http://")})}}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if _, err := si.Sessions(ctx, "a"); !errors.Is(err, ErrUnreachable) {
-		t.Errorf("hanging host: %v; want ErrUnreachable", err)
+		t.Errorf("hanging upstream: %v; want ErrUnreachable", err)
 	}
 }
 
@@ -262,7 +262,7 @@ func (u *stallingUpstream) server(t *testing.T) *rex.Server {
 	return rex.NewServer(config.Endpoint{Scheme: "http", Host: strings.TrimPrefix(srv.URL, "http://")})
 }
 
-// stallingAuth is an Authorizer over host a, which may select sessions and
+// stallingAuth is an Authorizer over upstream a, which may select sessions and
 // is a stallingUpstream that Prexy really connects to.
 func stallingAuth(t *testing.T, a *stallingUpstream) (*Authorizer, *config.Upstream) {
 	t.Helper()
@@ -277,7 +277,7 @@ func timedDecide(auth *Authorizer, up *config.Upstream, sessionID string) (Verdi
 	return v, time.Since(start)
 }
 
-// A host that lists its sessions at once and never answers the close frame
+// An upstream that lists its sessions at once and never answers the close frame
 // of Prexy's query does not hold up its decision: Prexy doesn't wait for
 // the goodbye.
 func TestDecideRequesterIgnoringCloseDoesNotStall(t *testing.T) {
@@ -288,11 +288,11 @@ func TestDecideRequesterIgnoringCloseDoesNotStall(t *testing.T) {
 		t.Fatalf("%+v, want allowed", v)
 	}
 	if d > time.Second {
-		t.Errorf("the decision took %v, waiting for host a's goodbye", d.Round(time.Millisecond))
+		t.Errorf("the decision took %v, waiting for upstream a's goodbye", d.Round(time.Millisecond))
 	}
 }
 
-// A host that holds back its listing is refused once its time for it is up,
+// An upstream that holds back its listing is refused once its time for it is up,
 // and the decision ends then.
 func TestDecideRequesterStallingListingIsRefused(t *testing.T) {
 	// The real time limits, scaled down.
@@ -306,10 +306,10 @@ func TestDecideRequesterStallingListingIsRefused(t *testing.T) {
 		auth.decideTimeout, auth.ownTimeout = whole, own
 		v, d := timedDecide(auth, ua, sessA)
 		if v.Allowed() != tt.allowed {
-			t.Errorf("host a lists after %v: %+v, want allowed %v", tt.listDelay, v, tt.allowed)
+			t.Errorf("upstream a lists after %v: %+v, want allowed %v", tt.listDelay, v, tt.allowed)
 		}
 		if d > own+time.Second {
-			t.Errorf("host a lists after %v: the decision took %v", tt.listDelay, d.Round(time.Millisecond))
+			t.Errorf("upstream a lists after %v: the decision took %v", tt.listDelay, d.Round(time.Millisecond))
 		}
 	}
 }

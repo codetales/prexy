@@ -150,7 +150,7 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 		if p, ok := agentTunnelRequest(m["payload"]); ok {
 			if !r.up.cfg.Allows("ssh-agent") {
 				r.warn("refused SSH agent forward")
-				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("Prexy does not permit host %q to use your SSH agent; nothing was done.", r.up.cfg.Name)), nil
+				return nil, r.localError(id, codeRefused, 403, fmt.Sprintf("Prexy does not permit upstream %q to use your SSH agent; nothing was done.", r.up.cfg.Name)), nil
 			}
 			// The owner's local agent path is for display only; keep it private.
 			m["payload"] = p
@@ -175,7 +175,7 @@ func (r *relay) rewriteRequest(data []byte) (out, reply []byte, err error) {
 		return out, nil, nil
 	case errTooManyRequests:
 		r.warn("refused a client request: too many wait for the upstream's response", "limit", maxPendingRequests, "method", truncate(method, 64))
-		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("Prexy: %d requests are waiting for an answer from host %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
+		return nil, r.localError(id, codeConflict, 409, fmt.Sprintf("Prexy: %d requests are waiting for an answer from upstream %q, which is the most it tracks; nothing was done.", maxPendingRequests, r.up.cfg.Name)), nil
 	default:
 		r.warn("closed the connection: the client reused the id of a request that waits for its response")
 		return nil, nil, &closeError{websocket.StatusProtocolError, "protocol error"}
@@ -195,5 +195,5 @@ func (r *relay) localError(id, code string, status int, message string) []byte {
 // whose response Prexy can't pass on.
 func (r *relay) failResponse(upID string) []byte {
 	id := strings.TrimPrefix(upID, clientIDPrefix)
-	return r.localError(id, codeInternal, 502, fmt.Sprintf("Prexy could not read the answer of host %q and dropped it.", r.up.cfg.Name))
+	return r.localError(id, codeInternal, 502, fmt.Sprintf("Prexy could not read the answer of upstream %q and dropped it.", r.up.cfg.Name))
 }

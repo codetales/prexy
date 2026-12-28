@@ -92,7 +92,7 @@ func (r *relay) refuseCall(ctx context.Context, payload json.RawMessage) {
 		return
 	}
 	r.warn("refused cross-server call", "server", truncate(ev.Payload.Server, 128), "method", truncate(ev.Payload.Method, 64))
-	r.reply(ctx, ev.Payload.CallID, deny(codeRefused, "Prexy does not make calls on other servers for a remote host; nothing was done."))
+	r.reply(ctx, ev.Payload.CallID, deny(codeRefused, "Prexy does not make calls on other servers for an upstream; nothing was done."))
 }
 
 // refuseUnread refuses the request in an event that Prexy dropped because it

@@ -14,8 +14,8 @@ import (
 	"github.com/codetales/prexy/internal/rex"
 )
 
-// With real servers: a configured host that can't be reached does not hold
-// up another host's session.select.
+// With real servers: a configured upstream that can't be reached does not hold
+// up another upstream's session.select.
 func TestIntegrationUnreachableHostDoesNotBlock(t *testing.T) {
 	a := startRex(t, "a", "")
 	dir, err := os.MkdirTemp("", "pxu")
@@ -23,7 +23,7 @@ func TestIntegrationUnreachableHostDoesNotBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	// Host c is reached through a socket that doesn't exist: it is down.
+	// Upstream c is reached through a socket that doesn't exist: it is down.
 	link := filepath.Join(dir, "c.sock")
 	cfg := &config.Config{Upstreams: []config.Upstream{
 		{Name: "a", Listen: filepath.Join(dir, "pa.sock"), Endpoint: "unix://" + a.sock, Permissions: []string{"session.select"}},
@@ -63,7 +63,7 @@ func TestIntegrationUnreachableHostDoesNotBlock(t *testing.T) {
 	}
 
 	if err := sel(); err != nil {
-		t.Fatalf("while host c is down: %v", err)
+		t.Fatalf("while upstream c is down: %v", err)
 	}
 	rec.waitFor(t, "client_perform_requested", 1)
 }

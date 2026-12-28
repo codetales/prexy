@@ -73,7 +73,7 @@ type Inspector interface {
 }
 
 // actionSpec is one entry of the permission table: the permission that
-// enables an action, and its argument and host-scope check.
+// enables an action, and its argument and upstream-scope check.
 type actionSpec struct {
 	permission string
 	check      func(ctx context.Context, a *Authorizer, up *config.Upstream, req ActionRequest) Verdict
@@ -165,7 +165,7 @@ func NewAuthorizer(inspect Inspector) *Authorizer {
 func (a *Authorizer) Decide(ctx context.Context, up *config.Upstream, req ActionRequest) Verdict {
 	spec, ok := actions[req.Action]
 	if !ok || !up.Allows(spec.permission) {
-		return deny(codeRefused, "Prexy does not permit host %q to perform %s on this computer; nothing was done.", up.Name, safeName(req.Action))
+		return deny(codeRefused, "Prexy does not permit upstream %q to perform %s on this computer; nothing was done.", up.Name, safeName(req.Action))
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.decideTimeout)
 	defer cancel()
@@ -176,7 +176,7 @@ func (a *Authorizer) Decide(ctx context.Context, up *config.Upstream, req Action
 	}
 	// Checked after every lookup: a decision that ran out of time is never
 	// an allow. A lookup that the time cut short may have answered with an
-	// error that reads like a host being offline, or not at all.
+	// error that reads like an upstream being offline, or not at all.
 	if v.Allowed() && outOfTime(ctx) {
 		return deny(codeInternal, "Prexy ran out of time deciding on %s; nothing was done.", safeName(req.Action))
 	}
@@ -307,17 +307,17 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 		return deny(codeBadRequest, "Prexy: the request names a block without its session; nothing was done.")
 	}
 	if !a.mayAsk(up.Name) {
-		return deny(codeRefused, "Prexy: host %q asked for too many actions in a short time. Try again in a moment; nothing was done.", up.Name)
+		return deny(codeRefused, "Prexy: upstream %q asked for too many actions in a short time. Try again in a moment; nothing was done.", up.Name)
 	}
 	octx, cancel := context.WithTimeout(ctx, a.ownTimeout)
 	own, err := a.listSessions(octx, up.Name)
 	cancel()
 	if err != nil {
-		return deny(codeInternal, "Prexy could not list the sessions of host %q; nothing was done.", up.Name)
+		return deny(codeInternal, "Prexy could not list the sessions of upstream %q; nothing was done.", up.Name)
 	}
 	for _, sid := range []string{sessionID, req.SessionID} {
 		if sid != "" && !contains(own, sid) {
-			return deny(codeRefused, "Prexy: that session is not a session of host %q; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: that session is not a session of upstream %q; nothing was done.", up.Name)
 		}
 	}
 	if windowID != "" {
@@ -335,7 +335,7 @@ func (a *Authorizer) scopeSession(ctx context.Context, up *config.Upstream, req 
 			return deny(codeInternal, "Prexy could not read the session's blocks; nothing was done.")
 		}
 		if !contains(blocks, req.BlockID) {
-			return deny(codeRefused, "Prexy: that block is not in a session of host %q; nothing was done.", up.Name)
+			return deny(codeRefused, "Prexy: that block is not in a session of upstream %q; nothing was done.", up.Name)
 		}
 	}
 	return allow(nil)

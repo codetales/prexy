@@ -19,7 +19,7 @@ import (
 var KnownPermissions = map[string]bool{
 	"session.select": true,
 	// ssh-agent forwards this computer's SSH agent into every session of the
-	// host, and allows `rex forward ssh-agent` through Prexy.
+	// upstream, and allows `rex forward ssh-agent` through Prexy.
 	"ssh-agent": true,
 }
 

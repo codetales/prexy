@@ -162,7 +162,7 @@ func TestAgentTunnelIsNoOtherBlock(t *testing.T) {
 	if r.up.agentBlocks.has(me, blockA) || r.allowTunnel(connReq) {
 		t.Error("the port forward's connection requests pass as an agent tunnel's")
 	}
-	// The same on another connection of the same host.
+	// The same on another connection of the same upstream.
 	other := &relay{up: r.up, log: r.log}
 	other.clientID.Store(me)
 	if resp := create(other, "1", agent); resp.Error == nil || other.allowTunnel(connReq) {

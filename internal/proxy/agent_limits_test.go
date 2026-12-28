@@ -58,7 +58,7 @@ func testSupervisor(t *testing.T, srv *rex.Server) (*agentSupervisor, *fakeForwa
 	f := &fakeForwarders{}
 	s := &agentSupervisor{
 		up: &upstream{srv: srv}, log: slog.New(slog.NewTextHandler(logs, nil)), start: f.start,
-		slots:  make(chan struct{}, maxAgentForwardersPerHost),
+		slots:  make(chan struct{}, maxAgentForwardersPerUpstream),
 		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: 5 * time.Millisecond, setup: 5 * time.Second,
 		procs: map[string]context.CancelFunc{}, waiting: map[string]bool{},
 	}
@@ -87,31 +87,31 @@ const limitWarning = "forwarder limit reached"
 func TestAgentForwardersCappedPerHost(t *testing.T) {
 	s, f, logs, ctx := testSupervisor(t, nil)
 	s.reconcile(ctx, testSessions(0, 100))
-	eventually(t, "the forwarders to start", func() bool { return f.running.Load() == maxAgentForwardersPerHost })
+	eventually(t, "the forwarders to start", func() bool { return f.running.Load() == maxAgentForwardersPerUpstream })
 	for i := 100; i < 200; i++ {
 		s.ensure(ctx, testSession(i))
 	}
 	time.Sleep(20 * time.Millisecond)
-	if n := f.started.Load(); n != maxAgentForwardersPerHost {
-		t.Fatalf("started %d forwarders for 200 sessions, want %d", n, maxAgentForwardersPerHost)
+	if n := f.started.Load(); n != maxAgentForwardersPerUpstream {
+		t.Fatalf("started %d forwarders for 200 sessions, want %d", n, maxAgentForwardersPerUpstream)
 	}
 	s.mu.Lock()
 	procs, waiting := len(s.procs), len(s.waiting)
 	s.mu.Unlock()
-	if procs != maxAgentForwardersPerHost || waiting != maxAgentWaiting {
-		t.Fatalf("%d forwarders and %d waiting sessions, want %d and %d", procs, waiting, maxAgentForwardersPerHost, maxAgentWaiting)
+	if procs != maxAgentForwardersPerUpstream || waiting != maxAgentWaiting {
+		t.Fatalf("%d forwarders and %d waiting sessions, want %d and %d", procs, waiting, maxAgentForwardersPerUpstream, maxAgentWaiting)
 	}
 	if n := logs.count(limitWarning); n != 1 {
 		t.Fatalf("warned %d times about the limit, want once", n)
 	}
 
-	if p := f.peak.Load(); p > maxAgentForwardersPerHost {
-		t.Fatalf("%d forwarders ran at once, limit %d", p, maxAgentForwardersPerHost)
+	if p := f.peak.Load(); p > maxAgentForwardersPerUpstream {
+		t.Fatalf("%d forwarders ran at once, limit %d", p, maxAgentForwardersPerUpstream)
 	}
 
-	// A host that goes over the limit again and again is not logged each time.
+	// An upstream that goes over the limit again and again is not logged each time.
 	for i := 200; i < 300; i++ {
-		s.reconcile(ctx, testSessions(0, maxAgentForwardersPerHost))
+		s.reconcile(ctx, testSessions(0, maxAgentForwardersPerUpstream))
 		s.startWaiting(ctx) // nothing waits: the episode is over
 		s.ensure(ctx, testSession(i))
 	}
@@ -123,7 +123,7 @@ func TestAgentForwardersCappedPerHost(t *testing.T) {
 // A session that ends hands its slot to a waiting one, without a new
 // snapshot. The snapshot's first sessions are the ones that run.
 func TestAgentWatchStartsWaitingSessions(t *testing.T) {
-	const n = maxAgentForwardersPerHost
+	const n = maxAgentForwardersPerUpstream
 	srv := fakeWatchUpstream(t, snapshotOf(testSessions(0, n+2)), []string{destroyed(testSession(0)), destroyed(testSession(n))}, false)
 	s, f, _, ctx := testSupervisor(t, srv)
 	s.spawns = newSpawnLimiter(agentSpawnBurst, time.Millisecond)
@@ -147,8 +147,8 @@ func TestAgentWatchStartsWaitingSessions(t *testing.T) {
 	}
 }
 
-// Each host has its own forwarders: hosts at their cap take nothing from
-// another host, however many of them there are.
+// Each upstream has its own forwarders: upstreams at their cap take nothing from
+// another upstream, however many of them there are.
 func TestAgentHostsDoNotCompeteForForwarders(t *testing.T) {
 	var fakes []*fakeForwarders
 	for range 4 {
@@ -160,7 +160,7 @@ func TestAgentHostsDoNotCompeteForForwarders(t *testing.T) {
 	honest.reconcile(ctx, testSessions(0, 3))
 	eventually(t, "the forwarders to start", func() bool {
 		for _, f := range fakes {
-			if f.running.Load() != maxAgentForwardersPerHost {
+			if f.running.Load() != maxAgentForwardersPerUpstream {
 				return false
 			}
 		}
@@ -168,12 +168,12 @@ func TestAgentHostsDoNotCompeteForForwarders(t *testing.T) {
 	})
 	time.Sleep(20 * time.Millisecond)
 	for i, f := range fakes {
-		if p, n := f.peak.Load(), f.started.Load(); p > maxAgentForwardersPerHost || n != maxAgentForwardersPerHost {
-			t.Errorf("host %d started %d forwarders and ran %d at once, limit %d", i, n, p, maxAgentForwardersPerHost)
+		if p, n := f.peak.Load(), f.started.Load(); p > maxAgentForwardersPerUpstream || n != maxAgentForwardersPerUpstream {
+			t.Errorf("upstream %d started %d forwarders and ran %d at once, limit %d", i, n, p, maxAgentForwardersPerUpstream)
 		}
 	}
 	if n := logs.count(limitWarning); n != 0 {
-		t.Errorf("the host with three sessions was told %d times that it is at a limit", n)
+		t.Errorf("the upstream with three sessions was told %d times that it is at a limit", n)
 	}
 }
 
@@ -195,8 +195,8 @@ func TestAgentSessionChurnStartsFewProcesses(t *testing.T) {
 	if n := f.started.Load(); n > allowed {
 		t.Fatalf("started %d processes in %v, want at most %d", n, time.Since(start), allowed)
 	}
-	if p := f.peak.Load(); p > maxAgentForwardersPerHost {
-		t.Fatalf("%d forwarders ran at once, limit %d", p, maxAgentForwardersPerHost)
+	if p := f.peak.Load(); p > maxAgentForwardersPerUpstream {
+		t.Fatalf("%d forwarders ran at once, limit %d", p, maxAgentForwardersPerUpstream)
 	}
 	s.mu.Lock()
 	procs, waiting := len(s.procs), len(s.waiting)
@@ -431,7 +431,7 @@ func TestAgentWatchEmptySnapshot(t *testing.T) {
 	eventually(t, "the forwarders to stop", func() bool { return f.running.Load() == 0 && s.running() == "" })
 }
 
-// A host that reports sessions without end gets its capped number of
+// An upstream that reports sessions without end gets its capped number of
 // forwarders and a bounded number of process starts, and nothing grows.
 func TestAgentWatchEventFlood(t *testing.T) {
 	var events []string
@@ -448,8 +448,8 @@ func TestAgentWatchEventFlood(t *testing.T) {
 		t.Fatalf("watch: %v, want the connection's end", err)
 	}
 	time.Sleep(20 * time.Millisecond)
-	if p := f.peak.Load(); p != maxAgentForwardersPerHost {
-		t.Errorf("%d forwarders ran at once, want the limit of %d", p, maxAgentForwardersPerHost)
+	if p := f.peak.Load(); p != maxAgentForwardersPerUpstream {
+		t.Errorf("%d forwarders ran at once, want the limit of %d", p, maxAgentForwardersPerUpstream)
 	}
 	if n, allowed := f.started.Load(), int32(agentSpawnBurst+1+time.Since(start)/agentSpawnEvery); n > allowed {
 		t.Errorf("started %d processes in %v, want at most %d", n, time.Since(start), allowed)
@@ -457,11 +457,11 @@ func TestAgentWatchEventFlood(t *testing.T) {
 	s.mu.Lock()
 	procs, waiting := len(s.procs), len(s.waiting)
 	s.mu.Unlock()
-	if procs > maxAgentForwardersPerHost || waiting > maxAgentWaiting {
+	if procs > maxAgentForwardersPerUpstream || waiting > maxAgentWaiting {
 		t.Errorf("%d forwarders and %d waiting sessions remembered", procs, waiting)
 	}
-	if len(s.slots) > maxAgentForwardersPerHost {
-		t.Errorf("%d slots of this host taken", len(s.slots))
+	if len(s.slots) > maxAgentForwardersPerUpstream {
+		t.Errorf("%d slots of this upstream taken", len(s.slots))
 	}
 	if n := logs.count(limitWarning); n != 1 {
 		t.Errorf("warned %d times about the limit, want once", n)
@@ -513,7 +513,7 @@ func TestAgentWatchSnapshotTimesOut(t *testing.T) {
 	eventually(t, "the watch's reader to stop", func() bool { return clientReaders() == 0 })
 }
 
-// A host whose sessions come and go, or whose forwarders keep exiting,
+// An upstream whose sessions come and go, or whose forwarders keep exiting,
 // decides how often a forwarder starts. The lines about that are limited.
 func TestAgentForwarderLogLimited(t *testing.T) {
 	s, _, logs, ctx := testSupervisor(t, nil)

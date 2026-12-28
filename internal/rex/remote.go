@@ -77,7 +77,7 @@ func (r *remote) bridge(path string) []string {
 
 // socket returns the server's socket, asking for it if it isn't known. The
 // question outlives a caller that gives up, and callers share one question:
-// a slow first connection to a host then still leaves the answer for the next.
+// a slow first connection to an upstream then still leaves the answer for the next.
 func (r *remote) socket(ctx context.Context) (string, error) {
 	r.mu.Lock()
 	if r.path != "" {

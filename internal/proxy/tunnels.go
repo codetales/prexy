@@ -64,7 +64,7 @@ func (r *relay) noteOwnerChange(payload json.RawMessage) bool {
 
 // allowTunnel passes a tunnel's connection_requested only when it is for an
 // SSH agent tunnel this client created through Prexy, addressed to this
-// client, on a host with the ssh-agent permission.
+// client, on an upstream with the ssh-agent permission.
 func (r *relay) allowTunnel(payload json.RawMessage) bool {
 	var ev struct {
 		Payload struct {

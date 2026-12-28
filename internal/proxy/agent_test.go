@@ -127,7 +127,7 @@ func TestSSHAgentForwarding(t *testing.T) {
 			t.Fatalf("session %s: the forwarded agent's key is not listed", s.session)
 		}
 	}
-	// The owner's local agent path never reaches the host.
+	// The owner's local agent path never reaches the upstream.
 	res, _ := host.Call(ctx(t), "session.list_blocks", map[string]string{"session_id": after})
 	var bl struct {
 		Blocks []struct {
@@ -173,7 +173,7 @@ func TestSSHAgentRefusedWithoutPermission(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		cmd.Process.Kill()
-		t.Fatal("rex forward ssh-agent kept running on a host without the permission")
+		t.Fatal("rex forward ssh-agent kept running on an upstream without the permission")
 	}
 	// The terminal's own agent (no forward) answers at once, without the key.
 	screen := screenAfter(t, host, sess, block, "timeout 10 ssh-add -l; echo done-$((6*7))", "done-42")

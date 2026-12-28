@@ -146,13 +146,13 @@ func TestDecide(t *testing.T) {
 		{"window as session", []string{"session.select"}, sel(`{"session_id":"` + winA + `"}`), codeBadRequest},
 		{"odd characters", []string{"session.select"}, sel(`{"session_id":"session:a/../b"}`), codeBadRequest},
 		{"empty window", []string{"session.select"}, sel(`{"session_id":"` + sessA + `","window_id":""}`), codeBadRequest},
-		{"other host session", []string{"session.select"}, sel(`{"session_id":"` + sessB + `"}`), codeRefused},
+		{"other upstream session", []string{"session.select"}, sel(`{"session_id":"` + sessB + `"}`), codeRefused},
 		{"unknown session", []string{"session.select"}, sel(`{"session_id":"session:0193a1b2-ffff"}`), codeRefused},
 		{"window of other session", []string{"session.select"}, sel(`{"session_id":"` + sessA + `","window_id":"` + winA2 + `"}`), codeNotFound},
-		{"envelope other host", []string{"session.select"}, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`), SessionID: sessB}, codeRefused},
+		{"envelope other upstream", []string{"session.select"}, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`), SessionID: sessB}, codeRefused},
 		{"envelope own", []string{"session.select"}, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`), SessionID: sessA2}, ""},
 		{"envelope block own", []string{"session.select"}, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`), SessionID: sessA, BlockID: blockA}, ""},
-		{"envelope block other host", []string{"session.select"}, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`), SessionID: sessA, BlockID: blockB}, codeRefused},
+		{"envelope block other upstream", []string{"session.select"}, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`), SessionID: sessA, BlockID: blockB}, codeRefused},
 		{"envelope block without session", []string{"session.select"}, ActionRequest{Action: "session.select", Args: json.RawMessage(`{"session_id":"` + sessA + `"}`), BlockID: blockA}, codeBadRequest},
 	}
 	for _, tt := range tests {
@@ -169,21 +169,21 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-// A host's session list is its own word. A host that lists the ID of
-// another host's session may select it: Prexy does not ask the other hosts
+// An upstream's session list is its own word. An upstream that lists the ID of
+// another upstream's session may select it: Prexy does not ask the other upstreams
 // whose a session is, so one that is off holds nothing up.
 func TestDecideTakesTheRequestersWord(t *testing.T) {
 	auth, up, fi := newTestAuth(t, "session.select")
 	fi.down["b"] = true
 	if v := auth.Decide(context.Background(), up, selectSession(sessA)); !v.Allowed() {
-		t.Fatalf("own session while host b is off: %+v", v)
+		t.Fatalf("own session while upstream b is off: %+v", v)
 	}
 	fi.sessions["a"] = append(fi.sessions["a"], sessB)
 	if v := auth.Decide(context.Background(), up, selectSession(sessB)); !v.Allowed() {
 		t.Fatalf("a session the requester lists: %+v", v)
 	}
 	if n := fi.listings("b"); n != 0 {
-		t.Fatalf("host b was asked for its sessions %d times", n)
+		t.Fatalf("upstream b was asked for its sessions %d times", n)
 	}
 }
 
@@ -309,13 +309,13 @@ func (s *slowWindows) Windows(ctx context.Context, up, session string) ([]string
 	return s.windows[session], nil
 }
 
-// A host decides how many actions it asks for, and each decision asks
+// An upstream decides how many actions it asks for, and each decision asks
 // it for its sessions. Past decideBurst at once, and one every decideEvery after,
 // the request is refused without asking anyone.
 func TestDecideRateLimited(t *testing.T) {
 	auth, up, fi := newTestAuth(t, "session.select")
 	clock := newTestClock(auth)
-	// Requests that are refused before any host is asked cost nothing.
+	// Requests that are refused before any upstream is asked cost nothing.
 	for range 10 * decideBurst {
 		auth.Decide(context.Background(), up, ActionRequest{Action: "client.url.open"})
 		auth.Decide(context.Background(), up, selectSession("nope"))
@@ -327,7 +327,7 @@ func TestDecideRateLimited(t *testing.T) {
 	}
 	asked := fi.listings("a")
 	if asked != decideBurst {
-		t.Fatalf("the host was asked %d times for %d decisions", asked, decideBurst)
+		t.Fatalf("the upstream was asked %d times for %d decisions", asked, decideBurst)
 	}
 	for range 1000 {
 		v := auth.Decide(context.Background(), up, selectSession(sessA))
@@ -336,12 +336,12 @@ func TestDecideRateLimited(t *testing.T) {
 		}
 	}
 	if n := fi.listings("a"); n != asked {
-		t.Errorf("the host was asked %d more times past the limit", n-asked)
+		t.Errorf("the upstream was asked %d more times past the limit", n-asked)
 	}
-	// Another host's decisions are its own.
+	// Another upstream's decisions are its own.
 	b := &config.Upstream{Name: "b", Permissions: []string{"session.select"}}
 	if v := auth.Decide(context.Background(), b, selectSession(sessB)); !v.Allowed() {
-		t.Errorf("host b, while host a is past its limit: %+v", v)
+		t.Errorf("upstream b, while upstream a is past its limit: %+v", v)
 	}
 	// One more for every decideEvery that passes, and a full burst after a
 	// quiet spell.

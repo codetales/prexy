@@ -470,7 +470,7 @@ rex.action{ name = "ask", title = "Ask", run = function(ctx)
 end }
 `
 
-// setup starts hosts a (session.select permitted) and b (nothing permitted).
+// setup starts upstreams a (session.select permitted) and b (nothing permitted).
 func setup(t *testing.T, m mode) (w *world, sessB string, a, b *rexServer) {
 	t.Helper()
 	b = startRex(t, "b", "")
@@ -547,12 +547,12 @@ func runIntegration(t *testing.T, m mode) {
 	}{
 		{"other action", agentA, appA, "client.url.open", map[string]string{"url": "https://evil.example"}, nil, "refused"},
 		{"setting", agentA, appA, "client.setting.terminal.shell.command", map[string]string{"value": "/tmp/pwn"}, nil, "refused"},
-		{"no permission on host b", agentB, appB, "session.select", map[string]string{"session_id": sessB}, nil, "refused"},
-		{"other host's session", agentA, appA, "session.select", map[string]string{"session_id": sessB}, nil, "refused"},
+		{"no permission on upstream b", agentB, appB, "session.select", map[string]string{"session_id": sessB}, nil, "refused"},
+		{"other upstream's session", agentA, appA, "session.select", map[string]string{"session_id": sessB}, nil, "refused"},
 		{"made-up session", agentA, appA, "session.select", map[string]string{"session_id": "session:0193a1b2-0000-7000-8000-000000000000"}, nil, "refused"},
 		{"extra argument", agentA, appA, "session.select", map[string]any{"session_id": sessA, "evil": true}, nil, "bad_request"},
 		{"window of another session", agentA, appA, "session.select", map[string]string{"session_id": sessA, "window_id": winA2}, nil, "not_found"},
-		{"envelope names other host's session", agentA, appA, "session.select", map[string]string{"session_id": sessA}, map[string]string{"session_id": sessB}, "refused"},
+		{"envelope names other upstream's session", agentA, appA, "session.select", map[string]string{"session_id": sessA}, map[string]string{"session_id": sessB}, "refused"},
 		{"envelope names a block elsewhere", agentA, appA, "session.select", map[string]string{"session_id": sessA}, map[string]string{"session_id": sessA2, "block_id": blockA}, "refused"},
 	}
 	for _, tt := range refusals {

@@ -17,30 +17,30 @@ import (
 	"github.com/codetales/prexy/internal/rex"
 )
 
-// Limits on what a host can make this computer do for SSH agent forwarding.
-// The host names the sessions, so without them it decides how many local
+// Limits on what an upstream can make this computer do for SSH agent forwarding.
+// The upstream names the sessions, so without them it decides how many local
 // processes Prexy runs and how often it starts one.
 const (
-	// maxAgentForwardersPerHost caps the forwarders of one host. Each is a rex
+	// maxAgentForwardersPerUpstream caps the forwarders of one upstream. Each is a rex
 	// process with a control connection through Prexy, which for a command
 	// upstream is one more process (such as ssh). 32 is far more sessions than
-	// a person keeps open on one host.
+	// a person keeps open on one upstream.
 	//
-	// There is no cap over all hosts together. One would be a pool the hosts
-	// compete for, in which a few hosts at their own cap leave nothing for
-	// the rest. The hosts with the permission are the user's choice, so the
+	// There is no cap over all upstreams together. One would be a pool the upstreams
+	// compete for, in which a few upstreams at their own cap leave nothing for
+	// the rest. The upstreams with the permission are the user's choice, so the
 	// most forwarders Prexy runs is this cap times their number.
-	maxAgentForwardersPerHost = 32
+	maxAgentForwardersPerUpstream = 32
 	// maxAgentWaiting caps the sessions remembered while no forwarder slot is
 	// free. Sessions beyond it get no agent until the next snapshot.
-	maxAgentWaiting = maxAgentForwardersPerHost
+	maxAgentWaiting = maxAgentForwardersPerUpstream
 	// maxSnapshotSessions bounds a session snapshot. A larger one is refused
 	// whole, like a malformed one; see decodeSessionList.
 	maxSnapshotSessions = 1024
-	// agentSpawnBurst and agentSpawnEvery bound how often one host's
+	// agentSpawnBurst and agentSpawnEvery bound how often one upstream's
 	// supervisor starts a process: a full complement at once, such as at
 	// startup or after a dropped connection, then one a second.
-	agentSpawnBurst = maxAgentForwardersPerHost
+	agentSpawnBurst = maxAgentForwardersPerUpstream
 	agentSpawnEvery = time.Second
 	// agentRetryWaiting is how often waiting sessions are tried again.
 	agentRetryWaiting = 5 * time.Second
@@ -58,7 +58,7 @@ const (
 // through Prexy's own listener, so the forward passes the same checks as one
 // started by hand. Rex's CLI does the forwarding itself.
 //
-// The upstream is not trusted: the number of forwarders is capped per host,
+// The upstream is not trusted: the number of forwarders is capped per upstream,
 // process starts are rate-limited, and a snapshot or event that
 // doesn't decode cleanly changes nothing and makes the supervisor watch anew.
 type agentSupervisor struct {
@@ -71,7 +71,7 @@ type agentSupervisor struct {
 	// start runs one forwarder until it exits or ctx ends, and returns the
 	// start of its output. Tests replace it.
 	start  func(ctx context.Context, sessionID string) (string, error)
-	slots  chan struct{} // one token per forwarder of this host
+	slots  chan struct{} // one token per forwarder of this upstream
 	spawns *spawnLimiter
 	retry  time.Duration // how often waiting sessions are tried again
 	setup  time.Duration // how long the watch may take to connect and get a snapshot
@@ -104,7 +104,7 @@ func newAgentSupervisor(u *upstream, network, addr string) (*agentSupervisor, er
 	s := &agentSupervisor{
 		up: u, rexBin: bin, endpoint: rexEndpoint(network, addr), socket: config.ExpandHome(u.cfg.SSHAgentSocket),
 		log:    u.log.With("upstream", u.cfg.Name),
-		slots:  make(chan struct{}, maxAgentForwardersPerHost),
+		slots:  make(chan struct{}, maxAgentForwardersPerUpstream),
 		spawns: newSpawnLimiter(agentSpawnBurst, agentSpawnEvery), retry: agentRetryWaiting, setup: agentWatchSetup,
 		procs: map[string]context.CancelFunc{}, waiting: map[string]bool{},
 	}
@@ -326,7 +326,7 @@ func (s *agentSupervisor) ensureLocked(ctx context.Context, sessionID string) bo
 		// upstream decides how often a limit is reached.
 		if !s.full && time.Since(s.lastFull) >= agentLimitLogEvery {
 			s.lastFull = time.Now()
-			s.log.Warn("SSH agent forwarding: forwarder limit reached; further sessions get no agent until forwarders stop", "limit", "per host")
+			s.log.Warn("SSH agent forwarding: forwarder limit reached; further sessions get no agent until forwarders stop", "limit", "per upstream")
 		}
 		s.full = true
 		return false
@@ -343,7 +343,7 @@ func (s *agentSupervisor) ensureLocked(ctx context.Context, sessionID string) bo
 	return true
 }
 
-// acquire takes a forwarder slot, and reports false if the host has none left.
+// acquire takes a forwarder slot, and reports false if the upstream has none left.
 func (s *agentSupervisor) acquire() bool {
 	select {
 	case s.slots <- struct{}{}:
@@ -415,7 +415,7 @@ func (s *agentSupervisor) rexForward(ctx context.Context, sessionID string) (str
 	lw := &limitWriter{w: &out, n: 2048}
 	cmd.Stdout, cmd.Stderr = lw, lw
 	// Stop it gently, so it closes its tunnel and terminals fall back to
-	// the host's own agent.
+	// the server's own agent.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()

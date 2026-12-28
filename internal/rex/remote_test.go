@@ -176,7 +176,7 @@ func TestRemoteReportsWhyAskingFailed(t *testing.T) {
 	}
 }
 
-// A caller that gives up doesn't end the question, so that a slow host
+// A caller that gives up doesn't end the question, so that a slow upstream
 // still answers for the next caller.
 func TestRemoteQuestionOutlivesItsCaller(t *testing.T) {
 	via, dir := fakeMachine(t)

@@ -67,7 +67,7 @@ func TestFilterActionResultCapsQueuedActions(t *testing.T) {
 		t.Errorf("%d of %d queued actions passed, want %d", n, queued, maxQueuedActions)
 	}
 	if n := fi.listings("a"); n != maxQueuedActions {
-		t.Errorf("the host was asked for its sessions %d times, want %d", n, maxQueuedActions)
+		t.Errorf("the upstream was asked for its sessions %d times, want %d", n, maxQueuedActions)
 	}
 	if n := logs.count("removed queued client actions past the limit"); n != 1 {
 		t.Errorf("%d log lines about the limit, want 1", n)
