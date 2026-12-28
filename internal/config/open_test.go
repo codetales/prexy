@@ -17,7 +17,7 @@ endpoint = "http://devbox.example:7297"
 func TestOpenPermissionsConfig(t *testing.T) {
 	c, err := Load(write(t, openConfigBase+`
 ssh_agent_socket = "~/agent.sock"
-local_forwards = [5173]
+local_forwards = [3000, 5173]
 [upstream.permissions]
 "session.select" = false
 "ssh-agent" = true
@@ -62,7 +62,7 @@ permissions = { "session.select" = true, "ssh-agent" = true }
 	a, b := c.Upstreams[0], c.Upstreams[1]
 	if a.Allows("session.select") || !a.Allows("ssh-agent") || !a.Allows("open") ||
 		a.Open.File || !a.Open.AllowsLocalhost("http", 5173) || a.Open.AllowsLocalhost("https", 5173) ||
-		!reflect.DeepEqual(a.LocalForwards, []uint16{5173}) {
+		!reflect.DeepEqual(a.LocalForwards, []uint16{3000, 5173}) {
 		t.Errorf("Devbox grants: %+v, open %+v", a, a.Open)
 	}
 	if !b.Allows("session.select") || b.Allows("ssh-agent") || !b.Allows("open") ||
@@ -116,6 +116,9 @@ file = true`,
 		`local_forwards = [0]`,
 		`local_forwards = [9999, 9999]`,
 		`local_forwards = [65536]`,
+		`permissions = { open = { localhost = { http = [3000] } } }`,
+		`local_forwards = [3000]
+permissions = { open = { localhost = { http = [3000], https = [3001] } } }`,
 	} {
 		if _, err := Load(write(t, openConfigBase+entry+"\n")); err == nil {
 			t.Errorf("accepted malformed configuration %s", entry)

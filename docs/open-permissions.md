@@ -130,8 +130,9 @@ local_forwards = [5173]
 localhost = { http = [5173] }
 ```
 
-Write `local_forwards` above the `[upstream.permissions]` header. TOML
-reads a key below a table header as part of that table.
+Write `local_forwards` above the `[upstream.permissions]` header
+([why](configuration.md#permissions)). Every port under `localhost` must
+also be in `local_forwards`, or Prexy doesn't start.
 
 - **`local_forwards`** lists the server's loopback ports to forward. For
   each, Prexy runs `rex forward open --url-only` through its own listener
@@ -192,10 +193,9 @@ the URL.
 Direct and queued opens share a per-upstream budget with `session.select`:
 a burst of 32, replenished by one per second. See [Limits](limits.md).
 
-A mistake in the policy, such as an unknown key or a malformed origin, is
-a configuration error, and Prexy doesn't start. One mistake is not caught
-at startup: a port under `localhost` that is missing from `local_forwards`.
-Opens of that port are refused for want of a forward.
+A mistake in the policy is a configuration error, and Prexy doesn't
+start. That covers an unknown key, a malformed origin, and a port under
+`localhost` that is missing from `local_forwards`.
 
 [How Prexy works](how-it-works.md) and the
 [security model](security.md) describe the checks behind this.

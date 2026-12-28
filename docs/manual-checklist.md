@@ -245,8 +245,9 @@ of `Devbox` in the [example configuration](open-permissions.md#example-configura
     Prexy's log. Run
     `rex open 'http://localhost:5173/dashboard?test=keep#check'` on the
     upstream and confirm the browser requests the test server through
-    the Mac-side address in the log. Repeat with `local_forwards` removed
-    and Prexy restarted. Expect a refusal and no browser tab.
+    the Mac-side address in the log. Then remove `local_forwards` and run
+    `prexy reload`. Expect an error that names port 5173, and a Prexy
+    that keeps running.
 43. **File and queued opens.** With `file = true`, use `rex open` on a
     disposable file on the upstream and confirm Rex.app opens it.
     Repeat with `file = false` and expect a refusal. Use step 8 to

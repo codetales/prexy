@@ -73,6 +73,7 @@ func TestOpenPolicyOnWire(t *testing.T) {
 name = "Devbox"
 listen = "127.0.0.1:7301"
 endpoint = "http://devbox:7297"
+local_forwards = [80, 443, 3000, 5173]
 
 [upstream.permissions.open]
 localhost = { http = [80, 3000, 5173], https = [443] }
@@ -93,6 +94,7 @@ deny = [{ origin = "denied.example" }]
 name = "Workstation"
 listen = "127.0.0.1:7302"
 endpoint = "http://workstation:7297"
+local_forwards = [5173]
 
 [upstream.permissions.open]
 http = true

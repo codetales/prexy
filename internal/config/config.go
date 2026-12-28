@@ -216,8 +216,21 @@ func (c *Config) Validate() error {
 			}
 			ports[port] = true
 		}
+		// A localhost port that has no forward could never be opened.
+		if u.Open != nil {
+			for _, scheme := range []string{"http", "https"} {
+				for _, port := range u.Open.Localhost[scheme] {
+					if !ports[port] {
+						return fmt.Errorf("%s: permissions.open.localhost allows %s port %d, which is missing from local_forwards", where, scheme, port)
+					}
+				}
+			}
+		}
 		seen := map[string]bool{}
 		for _, p := range u.Permissions {
+			if p == "open" {
+				return fmt.Errorf("%s: the open permission needs rules, so it is written as a table: use [upstream.permissions.open] in place of the permissions list", where)
+			}
 			if !KnownPermissions[p] {
 				return fmt.Errorf("%s: unknown permission %q", where, p)
 			}
@@ -228,9 +241,6 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
-			if p == "open" {
-				return fmt.Errorf("%s: the open permission needs rules, so it is written as a table: use [upstream.permissions.open] in place of the permissions list", where)
-			}
 }
 
 // Allows reports whether the upstream has the given permission.
