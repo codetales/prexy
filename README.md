@@ -2,45 +2,50 @@
 
 Prexy is a proxy for Rex.app that lets you safely enable Remote Control.
 
+> **Note:** Prexy is an interim solution until Rex.app has more
+> fine-grained permissions of its own.
+
+## Why Prexy
+
 **Remote Control** is a setting in
-[Rex](https://www.superlogical.com/rex)'s Mac app. With it on, the
-servers Rex.app is connected to can ask the app to do things on your Mac:
+[Rex](https://www.superlogical.com/rex)'s Mac app. With it on, any
+server the Rex.app is connected to can ask the app to do things on your Mac:
 open a URL or file, switch to another session, open a tab, change a
 setting.
 
-**Why turn it on.** It makes remote work feel local. When you choose
-browser sign-in, `gh auth login` on a remote machine can open the
-sign-in page in your Mac's browser. `rex open report.pdf` can open the
-file on your Mac. An agent that needs your attention can switch Rex.app
-to its session.
+**Why turn it on.** It can make working on remote machines feel more
+local. A tool on a remote machine can open a page in your Mac's browser,
+as `gh auth login` does with its sign-in page. `rex open report.pdf` can
+open a file from a remote machine on your Mac. An agent that needs your
+attention can switch Rex.app to its session.
 
-**Why that is dangerous.** The setting is one switch for every server,
-and it grants everything. Any program that runs on a connected machine as
-the Rex user, or as root, can make these requests: an AI agent, a
-compromised dependency, another administrator on a shared host. It can
+**Why Remote Control is dangerous.** The setting applies to every
+server, and grants everything. Any program that runs on a connected
+machine as the Rex user (or with root permissions) can make these requests:
+an AI agent, a compromised dependency, another user on a shared host. Such a
+program can
 [send keystrokes to a terminal on your Mac](docs/security.md#sending-keystrokes-to-your-mac)
 or [change the command new local terminals run](docs/security.md#changing-the-startup-command).
 In effect, turning Remote Control on allows remote code execution on
 your Mac from every server the app connects to directly.
 
 **How Prexy helps.** Prexy sits between Rex.app and a server, and you
-connect to the server through it. A server starts with no permissions.
-You grant each one only what it needs:
+connect to the server through it. Permissions are explicitly granted per
+server as needed. All actions are blocked by default. See
+[Permissions](docs/configuration.md#permissions) for details.
 
-- [switching Rex.app to one of its own sessions](#quick-start),
-- [opening URLs and files that your rules allow](docs/open-permissions.md#trying-a-url-and-a-file),
-- [using your SSH agent](docs/configuration.md#checking-ssh-agent-forwarding).
+> **Note**: Prexy supports only 3 permissions today:
+> - [switching Rex.app to one of its own sessions](#quick-start),
+> - [opening URLs and files that your rules allow](docs/open-permissions.md#trying-a-url-and-a-file),
+> - [using your SSH agent](docs/configuration.md#checking-ssh-agent-forwarding).
+>
+> More permissions will follow
 
-Everything else a server asks of your Mac is refused,
-[reverse forwards](docs/security.md#testing-a-reverse-forward) included,
-and no setting can allow it. Terminals work as before. See
-[Permissions](docs/configuration.md#permissions).
-
-Terminal output still reaches Rex.app unchecked, escape sequences
-included. A program on the server can
-[write to your clipboard](docs/security.md#writing-to-your-clipboard)
-that way. Read the [security model](docs/security.md) before you rely
-on Prexy.
+> **Note:** Terminal output still reaches Rex.app unchecked, escape sequences
+> included. E.g. a program on the server can
+> [write to your clipboard](docs/security.md#writing-to-your-clipboard)
+> that way. Read the [security model](docs/security.md) before you rely
+> on Prexy.
 
 ## Install
 
@@ -64,10 +69,16 @@ Release builds exist for macOS and Linux on arm64 and amd64. This guide
 covers macOS with Rex.app. For Linux, see
 [In the foreground and on Linux](docs/configuration.md#in-the-foreground-and-on-linux).
 
-Rex.app and the Rex server must both support Rex API revision 31.
-`rex version` prints the revisions a build supports.
-
 ## Quick start
+
+Prexy can reach a Rex server over SSH, in a Docker container, in a
+[Docker Sandbox](https://docs.docker.com/ai/sandboxes/) (`sbx`), or
+directly on a Unix socket or an HTTP(S) address. For anything else, give
+Prexy a command that connects to the server's socket, such as
+`kubectl exec` running `socat` in a pod.
+
+This quick start uses SSH. See the [upstream docs](docs/configuration.md#upstreams)
+for other examples.
 
 1. **Get the server ready.** This example uses an SSH host called
    `devbox`. On that host:
@@ -84,8 +95,8 @@ Rex.app and the Rex server must both support Rex API revision 31.
    ```
 
    The output should have the path of `socat` and an `"endpoint"` that
-   starts with `unix://`. See [SSH setup](docs/configuration.md#ssh),
-   or choose a [different upstream type](docs/configuration.md#upstreams).
+   starts with `unix://`. See [SSH setup](docs/configuration.md#ssh)
+   for more.
 
 2. **Configure Prexy.** Create `~/.config/prexy/config.toml`. If you set
    `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/prexy/config.toml` instead.
@@ -100,13 +111,6 @@ Rex.app and the Rex server must both support Rex API revision 31.
 
    Each server has an `[[upstream]]` entry, so these pages call a
    configured server an upstream.
-
-   For a server in a
-   [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) (`sbx`) or a
-   Docker container, replace the
-   `ssh` line with `sbx = { sandbox = "dev" }` or
-   `docker = { container = "web-1", user = "dev" }`. Step 1 then needs
-   only Rex and `socat` inside it.
 
 3. **Start the listener.** Run `prexy setup` on your Mac. It installs and
    starts a user LaunchAgent and prints the endpoint for each upstream.
@@ -146,17 +150,26 @@ Rex.app and the Rex server must both support Rex API revision 31.
    type in the terminal. Restore the line and reload to allow switching
    sessions again.
 
-After a configuration change, run `prexy reload`. After an upgrade, run
-`prexy start`. `prexy status` shows the service state and log path. See
-[Troubleshooting](docs/configuration.md#troubleshooting) if a server
-fails to connect or an action is refused.
+If a server fails to connect or an action is refused, see
+[Troubleshooting](docs/configuration.md#troubleshooting).
+
+## Commands
+
+| Command | Use |
+| --- | --- |
+| `prexy setup` | Install and start the macOS service. |
+| `prexy reload` | Check the configuration, then restart the service to apply it. |
+| `prexy start` | Start the service, or restart it after an upgrade. |
+| `prexy stop` | Stop the service. |
+| `prexy status` | Show the service state and the log path. |
+| `prexy run` | Run in the foreground. |
+
+[Running Prexy](docs/configuration.md#running-prexy) has the details.
 
 ## Documentation
 
 - [Configuration and running](docs/configuration.md): the file, upstreams,
   permissions, commands, and troubleshooting.
-- [Open permissions](docs/open-permissions.md): URL rules and local
-  forwards for `rex open`.
 - [How Prexy works](docs/how-it-works.md): what it checks, relays, and
   refuses.
 - [Security model](docs/security.md): the threat model, what still reaches

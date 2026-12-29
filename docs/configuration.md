@@ -4,6 +4,27 @@ Prexy reads `~/.config/prexy/config.toml` by default. If `XDG_CONFIG_HOME`
 is set, it reads `$XDG_CONFIG_HOME/prexy/config.toml`. Use
 `prexy run --config PATH` or `prexy setup --config PATH` to choose a file.
 
+- [Overview](#overview)
+- [Examples](#examples)
+- [Listeners](#listeners)
+- [Upstreams](#upstreams)
+  - [What `ssh`, `sbx` and `docker` need](#what-ssh-sbx-and-docker-need)
+  - [SSH](#ssh)
+  - [sbx](#sbx)
+  - [Docker](#docker)
+  - [Your own command](#your-own-command)
+  - [Direct endpoint](#direct-endpoint)
+- [Permissions](#permissions)
+  - [SSH agent forwarding](#ssh-agent-forwarding)
+  - [Checking SSH agent forwarding](#checking-ssh-agent-forwarding)
+- [Running Prexy](#running-prexy)
+  - [As a macOS service](#as-a-macos-service)
+  - [In the foreground and on Linux](#in-the-foreground-and-on-linux)
+  - [Uninstalling](#uninstalling)
+- [Troubleshooting](#troubleshooting)
+
+## Overview
+
 The TOML file needs at least one `[[upstream]]` table. Each table describes
 one Rex server and the listener Rex.app uses to reach it. Give each table
 a unique `name`, a unique `listen` address, and exactly one way to reach
@@ -40,6 +61,69 @@ permissions = ["session.select"]
 Prexy rejects unknown keys and doesn't start with a mistake in the file.
 Run `prexy reload` to apply file changes to the service, or stop and
 start `prexy run`.
+
+## Examples
+
+**A Docker Sandbox for AI agents, with nothing granted.** Terminals work, and
+every request to act on your Mac is refused.
+
+```toml
+[[upstream]]
+name = "Agents"
+listen = "~/.prexy/agents.sock"
+sbx = { sandbox = "dev" }
+```
+
+**A development machine with every permission.** Programs there can
+switch Rex.app to their sessions, use the SSH agent named by
+`ssh_agent_socket`, open GitHub's device sign-in page, and open the
+server's port 3000 in your browser. The upstream's own keys come before
+the `[upstream.permissions]` header.
+
+```toml
+[[upstream]]
+name = "Devbox"
+listen = "~/.prexy/devbox.sock"
+ssh = { host = "devbox" }
+ssh_agent_socket = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+local_forwards = [3000]
+
+[upstream.permissions]
+"session.select" = true
+"ssh-agent" = true
+
+[upstream.permissions.open]
+localhost = { http = [3000] }
+
+[upstream.permissions.open.https]
+allow = [{ origin = "github.com", paths = ["/login/device"] }]
+```
+
+**Several servers, each with its own permissions.** An SSH host that
+can switch sessions and use your SSH agent, a Docker container that can
+only switch sessions, and a Kubernetes pod with nothing granted.
+
+```toml
+[[upstream]]
+name = "Devbox"
+listen = "~/.prexy/devbox.sock"
+ssh = { host = "devbox" }
+permissions = ["session.select", "ssh-agent"]
+
+[[upstream]]
+name = "Web"
+listen = "~/.prexy/web.sock"
+docker = { container = "web-1", user = "dev" }
+permissions = ["session.select"]
+
+[[upstream]]
+name = "Pod"
+listen = "~/.prexy/pod.sock"
+command = [
+  "kubectl", "exec", "-i", "dev-0", "--",
+  "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock",
+]
+```
 
 ## Listeners
 
@@ -94,17 +178,36 @@ Set `rex_path` or `socat_path` in the upstream's inline table when that
 `PATH` doesn't include them:
 
 ```toml
+[[upstream]]
+name = "Devbox"
+listen = "~/.prexy/devbox.sock"
 ssh = { host = "devbox", rex_path = "/opt/homebrew/bin/rex", socat_path = "/opt/homebrew/bin/socat" }
 ```
 
-To skip discovery, set `socket = "/run/user/1000/rex/server.sock"` in
-the upstream table. Use the path from the `endpoint` field of
-`rex --autostart=false whoami --json`, without the `unix://` prefix.
+To skip discovery, set `socket` in the upstream table. Use the path from
+the `endpoint` field of `rex --autostart=false whoami --json`, without
+the `unix://` prefix:
+
+```toml
+[[upstream]]
+name = "Devbox"
+listen = "~/.prexy/devbox.sock"
+ssh = { host = "devbox" }
+socket = "/run/user/1000/rex/server.sock"
+```
+
 `socket`, `rex_path`, and `socat_path` take absolute paths of up to
 255 bytes using ASCII letters, digits, and `.`, `_`, `+`, `@`, `-`,
 or `/`.
 
 ### SSH
+
+```toml
+[[upstream]]
+name = "Devbox"
+listen = "~/.prexy/devbox.sock"
+ssh = { host = "devbox" }
+```
 
 Set `host` to a name from `~/.ssh/config`, a hostname, or `user@host`.
 Configure the user, port, key, and any jump host in SSH's configuration.
@@ -137,11 +240,26 @@ after the last use, including after Prexy stops.
 
 ### sbx
 
-`sbx` is the CLI of [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/). Use
-the sandbox name that `sbx exec` accepts. Verify the server with
+```toml
+[[upstream]]
+name = "Agents"
+listen = "~/.prexy/agents.sock"
+sbx = { sandbox = "dev" }
+```
+
+`sbx` is the CLI of
+[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/). Use the
+sandbox name that `sbx exec` accepts. Verify the server with
 `sbx exec dev rex --autostart=false whoami --json`.
 
 ### Docker
+
+```toml
+[[upstream]]
+name = "Web"
+listen = "~/.prexy/web.sock"
+docker = { container = "web-1", user = "dev" }
+```
 
 Use a container name or ID. Set `user` if Rex runs as a different user
 from the container's configured default. Verify the server with
@@ -152,6 +270,9 @@ set only in your shell. To reach another Docker context from the service,
 use a [command upstream](#your-own-command) that names it:
 
 ```toml
+[[upstream]]
+name = "Web"
+listen = "~/.prexy/web.sock"
 command = [
   "docker", "--context", "remote", "exec", "-i", "--user", "dev", "web-1",
   "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock",
@@ -166,6 +287,9 @@ connection to Rex. Keep diagnostic output on stderr. The command must
 provide a bidirectional byte stream. For a Rex socket in a Kubernetes pod:
 
 ```toml
+[[upstream]]
+name = "Pod"
+listen = "~/.prexy/pod.sock"
 command = [
   "kubectl", "exec", "-i", "dev-0", "--",
   "socat", "STDIO", "UNIX-CONNECT:/run/user/1000/rex/server.sock",
@@ -179,6 +303,13 @@ fails before the server responds, check the Prexy log for its stderr.
 
 ### Direct endpoint
 
+```toml
+[[upstream]]
+name = "Local"
+listen = "~/.prexy/local.sock"
+endpoint = "unix:///run/user/1000/rex/server.sock"
+```
+
 Set `endpoint` to `unix:///absolute/path.sock`, `https://host:port`, or
 `http://host:port`. For HTTP(S), give the host and port only. Prefer a
 Unix socket where available, or HTTPS when crossing a network. Prexy
@@ -189,7 +320,8 @@ address in `listen` so its requests still pass through Prexy.
 ## Permissions
 
 `permissions` says what a server may ask of your Mac. There are three
-permissions, and nothing else can be granted.
+permissions today, and nothing else can be granted. More permissions
+will follow.
 
 | Permission | Grants |
 | --- | --- |
