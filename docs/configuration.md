@@ -70,7 +70,7 @@ to put in an upstream table alongside `name` and `listen`.
 | Where Rex runs | Setting |
 | --- | --- |
 | SSH host | `ssh = { host = "devbox" }` |
-| sbx sandbox | `sbx = { sandbox = "dev" }` |
+| [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) | `sbx = { sandbox = "dev" }` |
 | Docker container | `docker = { container = "web-1", user = "dev" }` |
 | Anywhere a local command can reach | `command = ["program", "arg1", "arg2"]` |
 | Unix socket or HTTP(S) address that Prexy can reach | `endpoint = "unix:///run/user/1000/rex/server.sock"` |
@@ -137,7 +137,8 @@ after the last use, including after Prexy stops.
 
 ### sbx
 
-Use the name that `sbx exec` accepts. Verify the server with
+`sbx` is the CLI of [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/). Use
+the sandbox name that `sbx exec` accepts. Verify the server with
 `sbx exec dev rex --autostart=false whoami --json`.
 
 ### Docker
@@ -232,9 +233,11 @@ It can't read your private keys. Use an agent that asks you to confirm
 each request, or a separate agent that holds only the keys this server
 needs.
 
-- Install the `rex` CLI on the machine running Prexy and make sure
-  Prexy's `PATH` includes it. Prexy runs `rex forward ssh-agent` through
-  its own listener for each session.
+- Prexy needs the `rex` command on your Mac. It runs
+  `rex forward ssh-agent` through its own listener for each session.
+  Rex.app usually provides `rex`. Check with `command -v rex` in the
+  shell where you run `prexy setup`, since the service gets that shell's
+  `PATH`.
 - By default the forwarder uses the `SSH_AUTH_SOCK` that Prexy receives.
   If that variable is set only in your shell, the macOS service won't
   inherit it. Set `ssh_agent_socket` to the agent's absolute path or a

@@ -1,29 +1,38 @@
 # Prexy
 
-Prexy lets you turn on Rex.app's Remote Control and choose what each
-untrusted Rex server can ask your Mac to do.
+Prexy is a proxy for Rex.app that lets you safely enable Remote Control.
 
-[Rex](https://www.superlogical.com/rex) is a terminal multiplexer, and
-Rex.app is its Mac client. Remote Control is a global Rex.app setting.
-With it enabled, a server you connect to directly can ask Rex.app to open
-URLs and files, add hosts, or change settings. Put Prexy between Rex.app
-and untrusted servers such as AI agent sandboxes and shared machines. Each
-server gets its own listener and its own permissions, and starts with none.
-Prexy's configuration has an `[[upstream]]` entry for each server, so
-these pages call a configured server an upstream.
+**Remote Control** is a setting in
+[Rex](https://www.superlogical.com/rex)'s Mac app. With it on, the
+servers Rex.app is connected to can ask the app to do things on your Mac:
+open a URL or file, switch to another session, open a tab, change a
+setting.
 
-Through Prexy:
+**Why turn it on.** It makes remote work feel local. `gh auth login` on a
+remote machine opens the sign-in page in your Mac's browser.
+`rex open report.pdf` opens the file on your Mac. An agent that needs
+your attention switches Rex.app to its session.
 
-- **Terminals work as before.** Sessions, input, output and the requests
-  Rex.app makes itself pass through.
-- **A server can ask for three things, each only if you grant it:**
-  switching Rex.app to one of its sessions, using your SSH agent, and
-  opening URLs that match rules you write. See
-  [Permissions](docs/configuration.md#permissions).
-- **Everything else a server asks of your Mac is refused.** That covers
-  every other client action that `rex do` can request, such as changing
-  settings or adding hosts, any `rex open` you haven't allowed, and
-  reverse forwards (`rex forward new -R`). No setting allows these.
+**Why that is dangerous.** The setting is one switch for every server,
+and it grants everything. Any program that runs on a connected machine as
+the Rex user, or as root, can make these requests: an AI agent, a
+compromised dependency, another administrator on a shared host. It can
+open a terminal on your Mac and type a command into it, or change the
+command your terminals run. In effect, turning Remote Control on allows
+remote code execution on your Mac from every server the app is connected
+to.
+
+**How Prexy helps.** Prexy sits between Rex.app and a server, and you
+connect to the server through it. A server starts with no permissions.
+You grant each one only what it needs:
+
+- switching Rex.app to one of its own sessions,
+- opening URLs that match rules you write,
+- using your SSH agent.
+
+Everything else a server asks of your Mac is refused, reverse forwards
+included, and no setting can allow it. Terminals work as before. See
+[Permissions](docs/configuration.md#permissions).
 
 Terminal output still reaches Rex.app unchecked, escape sequences
 included. A program on the server can write your clipboard that way, for
@@ -86,7 +95,12 @@ Rex.app and the Rex server must both support Rex API revision 31.
    permissions = ["session.select"]
    ```
 
-   For a server in an sbx sandbox or a Docker container, replace the
+   Each server has an `[[upstream]]` entry, so these pages call a
+   configured server an upstream.
+
+   For a server in a
+   [Docker Sandbox](https://docs.docker.com/ai/sandboxes/) (`sbx`) or a
+   Docker container, replace the
    `ssh` line with `sbx = { sandbox = "dev" }` or
    `docker = { container = "web-1", user = "dev" }`. Step 1 then needs
    only Rex and `socat` inside it.

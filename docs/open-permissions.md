@@ -157,7 +157,9 @@ Requirements and limits:
 
 - Run Prexy on the same Mac as Rex.app, since the browser connects to
   the forward on `127.0.0.1`.
-- Prexy needs the `rex` CLI on its `PATH`.
+- Prexy needs the `rex` command on its `PATH`. Rex.app usually provides
+  it. Check with `command -v rex` in the shell where you run
+  `prexy setup`.
 - The upstream needs a session. Rex keeps the forward in the upstream's
   default session.
 - A request is refused while its forward is down. Prexy restarts a
