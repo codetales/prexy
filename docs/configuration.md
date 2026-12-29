@@ -247,8 +247,6 @@ needs.
   ssh_agent_socket = "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
   ```
 
-- Run `ssh-add -l` in a terminal on the upstream to verify that it sees
-  the forwarded keys.
 - To start a forward by hand on a permitted upstream, target Prexy's
   listener explicitly with
   `rex -S "unix://$HOME/.prexy/devbox.sock" forward ssh-agent -s SESSION_ID`.
@@ -257,6 +255,33 @@ needs.
 
 See the [security model](security.md#ssh-agent-forwarding) for the checks
 Prexy applies to agent tunnels.
+
+### Checking SSH agent forwarding
+
+Use a trusted server and an agent holding only test keys. Start with
+the [quick start](../README.md#quick-start) configuration. Check that
+Prexy uses the test agent's [socket](#ssh-agent-forwarding).
+
+Run `ssh-add -l` on your Mac and note the test key's fingerprint. In a
+Rex terminal on `devbox`, run the same command. If you already see that
+fingerprint, check for another agent or SSH forwarding before continuing.
+
+On your Mac, replace the quick start's permissions line with this one.
+
+```toml
+permissions = ["session.select", "ssh-agent"]
+```
+
+Run `prexy reload` on your Mac. Once the forward starts,
+run `ssh-add -l` again on `devbox`. The same fingerprint should now
+appear there. Remove `"ssh-agent"`, reload and check that it disappears.
+
+To try this with a temporary agent and a disposable key, run the
+integration tests from a checkout with Go, Rex and OpenSSH installed.
+
+```sh
+go test -v -count=1 -run '^TestSSHAgent(Forwarding|RefusedWithoutPermission)$' ./internal/proxy
+```
 
 ## Running Prexy
 

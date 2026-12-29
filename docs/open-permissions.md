@@ -74,6 +74,51 @@ With this configuration:
 | Workstation opens `http://localhost:3000/` | Refused. `http = true` doesn't cover localhost. |
 | Either opens `mailto:someone@example.com` | Refused. |
 
+## Trying a URL and a file
+
+Start with the [quick start](../README.md#quick-start). In a Rex terminal
+on `devbox`, try the page GitHub CLI uses for device sign-in. This lets
+you check the browser step without starting a login.
+
+```sh
+rex open https://github.com/login/device
+```
+
+The quick start grants only `session.select`, so Prexy refuses the
+request. On your Mac, replace the `permissions = ["session.select"]`
+line in the Devbox entry with the following tables.
+
+```toml
+[upstream.permissions]
+"session.select" = true
+
+[upstream.permissions.open]
+file = false
+
+[upstream.permissions.open.https]
+allow = [{ origin = "github.com", paths = ["/login/device"] }]
+```
+
+Run `prexy reload` on your Mac. Once Rex.app reconnects, run these
+commands on `devbox` one at a time.
+
+```sh
+rex open https://github.com/login/device
+rex open https://github.com/settings
+report_dir=$(mktemp -d) && printf 'Report from devbox\n' > "$report_dir/report.txt"
+rex open "$report_dir/report.txt"
+```
+
+The first URL opens in your Mac's browser. Prexy refuses the second
+because the path differs. It also refuses the text file.
+
+The `file` grant covers **all files** the server asks to open. To try
+it with a trusted test server, change `file = false` to `file = true`
+on your Mac and run `prexy reload`. Repeat the last command on `devbox`.
+Your Mac's default text editor should open a copy containing
+`Report from devbox`. Restore your previous permissions and reload
+when you're done.
+
 ## Web URLs
 
 Configure `http` and `https` separately. Each can be a boolean or a table

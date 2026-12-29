@@ -8,36 +8,39 @@ servers Rex.app is connected to can ask the app to do things on your Mac:
 open a URL or file, switch to another session, open a tab, change a
 setting.
 
-**Why turn it on.** It makes remote work feel local. `gh auth login` on a
-remote machine opens the sign-in page in your Mac's browser.
-`rex open report.pdf` opens the file on your Mac. An agent that needs
-your attention switches Rex.app to its session.
+**Why turn it on.** It makes remote work feel local. When you choose
+browser sign-in, `gh auth login` on a remote machine can open the
+sign-in page in your Mac's browser. `rex open report.pdf` can open the
+file on your Mac. An agent that needs your attention can switch Rex.app
+to its session.
 
 **Why that is dangerous.** The setting is one switch for every server,
 and it grants everything. Any program that runs on a connected machine as
 the Rex user, or as root, can make these requests: an AI agent, a
 compromised dependency, another administrator on a shared host. It can
-open a terminal on your Mac and type a command into it, or change the
-command your terminals run. In effect, turning Remote Control on allows
-remote code execution on your Mac from every server the app is connected
-to.
+[send keystrokes to a terminal on your Mac](docs/security.md#sending-keystrokes-to-your-mac)
+or [change the command new local terminals run](docs/security.md#changing-the-startup-command).
+In effect, turning Remote Control on allows remote code execution on
+your Mac from every server the app connects to directly.
 
 **How Prexy helps.** Prexy sits between Rex.app and a server, and you
 connect to the server through it. A server starts with no permissions.
 You grant each one only what it needs:
 
-- switching Rex.app to one of its own sessions,
-- opening URLs that match rules you write,
-- using your SSH agent.
+- [switching Rex.app to one of its own sessions](#quick-start),
+- [opening URLs and files that your rules allow](docs/open-permissions.md#trying-a-url-and-a-file),
+- [using your SSH agent](docs/configuration.md#checking-ssh-agent-forwarding).
 
-Everything else a server asks of your Mac is refused, reverse forwards
-included, and no setting can allow it. Terminals work as before. See
+Everything else a server asks of your Mac is refused,
+[reverse forwards](docs/security.md#testing-a-reverse-forward) included,
+and no setting can allow it. Terminals work as before. See
 [Permissions](docs/configuration.md#permissions).
 
 Terminal output still reaches Rex.app unchecked, escape sequences
-included. A program on the server can write your clipboard that way, for
-example. Read the [security model](docs/security.md) before you rely on
-Prexy.
+included. A program on the server can
+[write to your clipboard](docs/security.md#writing-to-your-clipboard)
+that way. Read the [security model](docs/security.md) before you rely
+on Prexy.
 
 ## Install
 
@@ -134,8 +137,14 @@ Rex.app and the Rex server must both support Rex API revision 31.
    nothing and prints Prexy's refusal:
 
    ```
-   Prexy does not permit upstream "Devbox" to perform client.tab.new on this computer; nothing was done.
+   Error: Prexy does not permit upstream "Devbox" to perform "client.tab.new" on this computer; nothing was done.
    ```
+
+   To see the default, remove the `permissions` line and run
+   `prexy reload` on your Mac. After Rex.app reconnects, look up its
+   client ID again. Both requests are now refused, and you can still
+   type in the terminal. Restore the line and reload to allow switching
+   sessions again.
 
 After a configuration change, run `prexy reload`. After an upgrade, run
 `prexy start`. `prexy status` shows the service state and log path. See

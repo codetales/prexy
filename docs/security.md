@@ -1,262 +1,258 @@
 # Security model
 
-This page says what Prexy protects against, what it lets through, and
-what it leaves open. Start with
-[Using Prexy for untrusted servers](#using-prexy-for-untrusted-servers)
-and [Known gaps](#known-gaps).
+Rex.app has one Remote Control switch for all your servers. Prexy lets
+you decide which requests reach the app from each server. **A direct
+connection bypasses Prexy.** If Remote Control is on, even one direct
+connection gives that server full access to the app's client actions.
 
-Related pages: [Limits](limits.md) has every bound named here.
-[Authorization invariants](invariants.md) is for code changes. To report
-a vulnerability, see [SECURITY.md](../SECURITY.md).
+Even with no permissions, a remote program can send terminal output
+that [changes your clipboard](#writing-to-your-clipboard).
 
 ## Using Prexy for untrusted servers
 
-Remote Control is global in Rex.app, and Prexy's policy covers only the
-connections that go through a Prexy listener. Before you enable Remote
-Control:
+Take these steps before turning on Remote Control in Rex.app.
 
-- Remove Rex.app's direct host entries for untrusted servers, and
-  disconnect from them. Reach each one through Prexy only.
-- For an `ssh`, `sbx` or `docker` upstream, keep the Rex server on its
-  Unix socket. Remove network listeners and published ports you don't
-  need, so that no direct route exists.
-- Use a Unix-socket [listener](configuration.md#listeners) in a directory
-  only your user can write. A TCP listener lets every local process reach
-  the server through Prexy.
-- For SSH upstreams, set `ForwardAgent no`. OpenSSH's agent forwarding is
-  separate from Prexy's `ssh-agent` permission.
+1. Disconnect from untrusted servers and remove their direct host entries.
+2. Add each server back using its [Prexy listener](configuration.md#listeners).
+   Choose a Unix socket in a directory only you can write to. Prexy creates
+   the socket with mode `0600`. A loopback TCP listener lets **any local
+   user** connect to the server through Prexy.
+3. For SSH hosts, set `ForwardAgent no` in your SSH config. OpenSSH can
+   forward your agent independently of Prexy.
 
-Turn Remote Control off again before you connect directly to an untrusted
-server.
+For `ssh`, `sbx` and `docker` upstreams, keep Rex on its Unix socket.
+Remove unnecessary network listeners and published ports. Turn Remote
+Control off before connecting directly to an untrusted server.
 
 ## Threat model
 
-The remote Rex server, and every process on it, is hostile. It can send any
-message the protocol allows, with any IDs and arguments, in any order, and it
-can forge events. It can also send messages the protocol doesn't allow:
-malformed JSON, repeated keys, floods, or nothing at all.
-
-Prexy runs on your Mac, which is trusted, and so is the Mac's own local Rex
-server, which Prexy does not proxy. Other local users are not trusted with a
-Unix-socket listener, which only your user can open. A TCP listener trusts
-every local user and process.
-
-The design rule: **Prexy blocks what Rex.app blocks when Remote Control is
-off, and lets through what Rex.app lets through then.** On top of that, it is
-stricter in three places:
-
-- queued client actions,
-- cross-server calls,
-- tunnels.
-
-Protocol facts come from the server's `/llms.txt` (Rex 1.0.1, API revision
-31) and experiments against isolated servers.
+Prexy trusts your Mac, your account and the Mac's local Rex server.
+It treats each remote server as hostile. Anyone with access to the
+remote Rex socket can request client actions. A compromised server can
+also invent IDs, forge events, send malformed messages or stop responding.
 
 ## Handled by Prexy
 
-In short:
+Each server you configure (an *upstream*) starts with no permissions.
+You can grant any combination of the three below.
 
-- **Requests to act on your Mac** are refused unless the upstream has
-  the permission, whether a server sends them directly or queues them
-  behind a key binding. Allowed requests are rebuilt from the values
-  Prexy checked.
-- **Routes around Prexy** are closed: calls to other servers, reverse
-  forwards, redirects, and a welcome that points Rex.app at another port.
-- **Anything Prexy doesn't recognize** is dropped. That goes for unknown
-  message and event types, answers nobody asked for, and JSON or URLs
-  that Prexy and Rex.app could read differently.
-- **A server can't tie Prexy up.** Decisions have time limits, and what
-  Prexy stores, logs and runs for a server is bounded.
-- **The listener is yours alone** on a Unix socket. On TCP, Prexy rejects
-  requests that come from web pages.
+| Permission | What it lets the server do |
+| --- | --- |
+| [`session.select`](#switching-sessions) | Switch Rex.app to a session or window the server lists as its own. |
+| [`open`](#opening-urls) | Open URLs or files that match your rules. |
+| [`ssh-agent`](#ssh-agent-forwarding) | Ask your forwarded SSH agent to sign requests. |
 
-The table has every mechanism, for readers who audit Prexy or know the
-Rex protocol.
+Prexy applies the same rules whether the server requests an action
+directly or queues it in response to a key binding. It rebuilds allowed
+actions from the arguments it checked. It refuses other requests and
+removes disallowed actions from the queue.
 
-| Mechanism | Risk | Prexy |
-| --- | --- | --- |
-| `client_perform_requested`, from `client.perform`, `rex do` or `rex open` | Any process on the server can have Rex.app run any of its ~230 actions with any arguments, including settings and opening URLs or files. The envelope `session_id`/`block_id` is not checked by the server. | Default deny per upstream. `session.select` is scoped to the requesting server's sessions, windows and blocks. `client.url.open` requires a matching [open policy](open-permissions.md), and a localhost URL also requires a local forward for the requesting upstream. The client gets the request rebuilt from the checked values. |
-| `client_actions` in a `client.action` result (`rex.client.queue`) | A key bound to a server Lua action returns arbitrary client actions to run. | Filtered with the same policy. The result is rebuilt with only the allowed entries. Entries past a fixed count are removed unchecked. |
-| `client_call_requested` | A Lua action makes your client call any method on another server you're connected to. | Refused. `servers`/`server` are stripped from `client.action`, so the server never learns of other servers. |
-| Tunnel `connection_requested` | Makes your client open local connections, for reverse forwards and ssh-agent forwarding. Block ownership can be steered to your client. | Dropped, except on upstreams with `ssh-agent`, for SSH agent tunnels the requesting client created through Prexy or took over, addressed to that client. Taking over needs the client's own `session.own_block` for that tunnel, not only the server's `block_owner_changed`. A block created through Prexy as something else is never an agent tunnel, whatever ID the server answers with. Reverse forwards stay blocked. |
-| `carriers` in the welcome | Points the client at another port (QUIC) that bypasses Prexy. | The welcome is rebuilt from the revision-31 fields without `carriers` and `features`. Unknown fields are not copied. |
-| Unknown message, event, session-event and block-event types | New client-execution mechanisms. | Dropped (fail closed). Prexy requires a valid welcome that declares API revision 31 and applies its revision-31 filters to subsequent messages. |
-| Ambiguous JSON | The server passes `client.perform` arguments on byte for byte, so any process on it can send a key twice, or in another case. A client that reads the first key where Prexy read the last would act on a value Prexy never checked. | Every message from the server is read strictly: a repeated key at any depth, or a key that differs only in case from a field Prexy reads, makes the message unreadable. Unreadable requests are refused with `bad_request`, unreadable responses are replaced by a local error, the rest is dropped. |
-| Ambiguous URLs | A URL that Prexy and the browser read differently would be checked as one destination and opened as another. | Prexy accepts only URL forms it reads the same way a browser does, and delivers the URL it checked. See [Web URLs](open-permissions.md#web-urls). |
-| Cross-server confusion | Session IDs don't say which server they belong to, so server A could name server B's session. | The session must be in the requester's own list, fetched for the decision. A server that lists another server's session ID as its own is not caught: see [Known gaps](#known-gaps). |
-| Stalling | A server could hold back its answers to Prexy's queries, or never finish closing Prexy's query connection, to hold a decision open. | Each decision has a time limit, and the requester a shorter one to list its sessions. A decision that is out of time is refused. Prexy never waits for a server to finish closing one of its own connections. |
-| Unsolicited and repeated responses | A response the client isn't waiting for, or a second answer to one request, could be taken for the result of another. | A response is delivered only to a waiting request, once. A request id the client reuses while it waits closes the connection. |
-| Sequence numbers | Dropped events would show as gaps, and a forged `seq` could make the client skip an event. | Prexy numbers the events it delivers itself. A server `seq` that doesn't rise closes the connection. A response's `seq` is translated, and is never too high. |
-| Redirects | A redirect could point Prexy, or the client, at a destination the server chose, such as a service only reachable from your Mac. | Never followed on control connections, never relayed on the other paths (502). |
-| Requests from web pages | A browser page could open a connection to `127.0.0.1`, and server-controlled content could run under Prexy's loopback origin. | On TCP listeners Prexy rejects non-loopback `Host` headers and requests with `Origin` or any of four `Sec-Fetch-*` headers before contacting the server. It serves only `/api/control`, `/api/data`, `/api/help`, and `/llms.txt`. Prexy checks the WebSocket handshake on `/api/control`, strips cookies in both directions, and sets content types and restrictive browser response headers. From the upstream response it keeps only `Content-Length` or the handshake headers for an `/api/data` upgrade. |
-| Resource use | The server decides how many messages, sessions, IDs and tunnels Prexy sees, and so how much it stores, logs and runs. | Message sizes, tracked IDs, decisions, forwarder processes and log rates are all bounded. Reaching a bound refuses, drops or closes, and never allows. |
-| Shutdown | A stopped Prexy that left relayed connections open would leave a path with nothing checking it. | Stopping drops every client and server connection, without a close frame. A listener that fails stops Prexy the same way, and Prexy exits with an error so that launchd starts it again. |
-| Local socket | A Unix socket that is open to other users for a moment after it is created, or whose mode is changed through a link, lets another local user in. | The socket is created with mode 0600, under a file mode creation mask, and its mode is checked without following links. Prexy warns if other users can write to the socket's directory. |
+No permission lets a server tell Rex.app to send keystrokes, change
+settings or call another server on its behalf.
+
+Prexy also blocks reverse forwards. It drops requests to connect to your
+Mac unless they match a tracked SSH agent tunnel on an upstream with
+`ssh-agent`. A listening port on the server alone doesn't mean the
+forward works.
+
+### How Prexy checks the connection
+
+- **Protocol.** Prexy requires Rex API revision 31. It removes alternate
+  transports and optional features from the server's welcome. It drops
+  unknown control message and event types. In server messages it rejects
+  duplicate JSON keys and checks the case of field names it reads.
+- **Replies.** Prexy accepts one reply per pending request. It renumbers
+  events after filtering and closes the connection if the server's event
+  sequence stops increasing.
+- **HTTP.** Prexy serves only `/api/control`, `/api/data`, `/api/help` and
+  `/llms.txt`. It strips cookies and rejects redirects from the Rex server.
+  This doesn't prevent a website from redirecting your browser.
+- **Failures.** A failed lookup or timeout means the action is refused.
+  If a listener fails, Prexy shuts down and closes all connections.
+
+See [How Prexy works](how-it-works.md), [authorization invariants](invariants.md)
+and [limits](limits.md) for the protocol checks and resource bounds.
+
+## What you grant
+
+### Switching sessions
+
+With `session.select`, a server can switch Rex.app to a different
+session while you're typing. Your next keystrokes could go to the wrong
+terminal. Prexy [checks the session ID](how-it-works.md#what-sessionselect-requires)
+against the list that server supplies. That leaves a [gap](#known-gaps)
+if the server lies about what it owns.
+
+### Opening URLs
+
+An allowed URL can open without a click. Keep your [rules](open-permissions.md)
+as narrow as possible.
+
+- Prexy checks the initial URL. Query strings and fragments pass through.
+  DNS and redirects can take the browser elsewhere. A wildcard origin
+  also covers hosts on your private network.
+- `file = true` lets the server ask Rex.app to download and open **any
+  file**. Prexy validates the URL format. Rex.app and macOS decide how
+  to handle the file.
+- Prexy rewrites a recognized loopback URL to a live forward for that
+  upstream or refuses it. Every local user can connect to a configured
+  `local_forwards` port while the forward is up, even if nobody opens a URL.
+
+### SSH agent forwarding
+
+With [`ssh-agent`](configuration.md#ssh-agent-forwarding), Prexy forwards
+your agent to existing and new sessions, up to 32 at a time per server.
+While the forward is active, any process running as the remote Rex user
+or root can ask your agent to sign, for example to log in as you. The
+agent protocol doesn't expose the private keys.
+
+Use a separate agent with just the keys that server needs. Consider
+requiring confirmation for each use (`ssh-add -c`). A confirmation
+prompt may not tell you which server asked.
+
+Prexy strips the local agent path from tunnel requests. It tracks which
+client created each tunnel. To take over a tunnel after reconnecting
+with a new ID, a client must claim it by name. The server still
+[assigns the IDs](#known-gaps).
 
 ## Traffic that still reaches Rex.app
 
-Prexy passes the following traffic. What Rex.app does with it depends on
-the app's version and settings. Each item says what was seen with
-Rex.app 1.0.0.
+Prexy relays the terminal stream byte for byte. Rex.app interprets
+escape sequences for links, clipboard writes, notifications and window
+titles. Prexy also passes through the contents of ordinary replies and
+permitted events after structural checks. **A server can forge an
+event even if you never clicked or copied anything.**
 
-1. **Key bindings from the server's `init.lua`.** `client.keymap` returns the
-   server's merged bindings, which can bind any key to any client action with
-   any arguments, such as `client.url.open{url=…}`,
-   `client.setting.terminal.shell.command{value=…}` or `client.host.add`.
-   - *With Rex.app 1.0.0:* not a risk. Rex.app takes its keymap from the
-     Mac's own server and never ran a remote server's bindings.
-   - *Possible fix later:* keep client-action bindings only if Rex.app itself
-     sent them in `defaults`/`overrides`.
-2. **Prompts (`client_prompt_requested`).** Any process on the server can ask
-   for a `rex.ui` input or pick dialog on your Mac, for example by running a
-   configured action via `rex do`. The answer goes back to the server. A
-   client that shows such a dialog can be used for phishing ("re-enter your
-   password").
-   - *With Rex.app 1.0.0:* not a risk. Rex.app answered the prompt at once
-     without showing it.
-   - *Possible fix later:* forward prompts only while your own `client.action`
-     is in flight.
-3. **Terminal events.**
-   - `url_clicked` and `selection_copied` can be faked by any process on the
-     server sending mouse `block.event`s through the CLI. Your click isn't
-     needed.
-   - `clipboard_written` (OSC 52) and `desktop_notification` (OSC 9/777) come
-     from program output.
-   - *With Rex.app 1.0.0:* a remote program can write your clipboard
-     through OSC 52. No notification appeared. Forged `url_clicked` events
-     were not tried, and what Rex.app does with them depends on its
-     "Links That Open Apps" setting.
-   - *Possible fix later:* forward `url_clicked`/`selection_copied` only after
-     your own mouse release on that block, and drop `clipboard_written`.
-4. **Escape sequences in the terminal stream.** `/api/data` carries raw VT
-   output that Rex.app renders with Ghostty: OSC 8 links, OSC 52 clipboard
-   writes, OSC 9 notifications, title changes, and anything else the
-   emulator acts on. Prexy does not parse the stream. Doing so would add
-   latency and break data resume, which counts bytes exactly.
-5. **Host lists (`hosts_changed`, `hosts.list`).** A server can declare hosts,
-   including `ssh://-oProxyCommand=…` endpoints. Rex.app reads hosts from its
-   home server (your Mac), so remote lists shouldn't be used.
-6. **The contents of allowed events and ordinary results.** Prexy checks
-   their type and that no key repeats, not their fields.
+These observations are from Rex.app 1.0.0. Other versions and settings
+may behave differently.
 
-## SSH agent forwarding
-
-[Configuration](configuration.md#ssh-agent-forwarding) says how to set the
-`ssh-agent` permission up. This section says what it exposes and how Prexy
-confines it.
-
-- **Exposure is `ssh -A`'s, made permanent.** On an upstream with
-  `ssh-agent`, Prexy forwards your agent into every session while it runs,
-  using Rex's own `rex forward ssh-agent`. Any process running as the
-  server's account, or as root, can have your agent sign for as long as
-  your Mac is up and connected. It can't read your keys.
-- **What limits the damage:**
-  - Confirmation per use (`ssh-add -c`, 1Password, Secretive). The prompt
-    can't say which server asked.
-  - A separate agent with only the needed keys, set through
-    `ssh_agent_socket`.
-- **What the server learns:** it doesn't see your local agent path, because
-  Prexy removes `client_target`.
-- **What the server can make your Mac run:** one `rex` process per session
-  it lists, up to a per-upstream cap and start rate. Upstreams don't share
-  a pool, so one can't take another's. A session list that is malformed or
-  too long changes nothing.
-- **Which tunnels pass:** only SSH agent tunnels that Prexy saw its own
-  forwarder create. Prexy remembers a bounded number per upstream. A
-  tunnel it has forgotten, or couldn't record, gets no connections until
-  its forwarder creates a new one.
-- **Taking a tunnel over:** a forwarder that was disconnected for longer
-  than the server keeps a client comes back as a new client and claims its
-  tunnel with `session.own_block`. Prexy follows the owner change only for
-  a tunnel the connection claimed by name.
-- **Blocks that are not agent tunnels:** Prexy remembers recent blocks
-  that `session.new_block` created as something else, such as a port
-  forward. The server can't pass one of them off as a new agent tunnel to
-  get its connection requests through.
-
-## Opening URLs
-
-[Open permissions](open-permissions.md) says how to write an `open`
-policy. What it exposes:
-
-- **An allowed URL opens without a click from you.** Any process on the
-  server can open any URL the policy allows, at any time and any number
-  of times.
-- **Prexy checks the first URL only.** Redirects and DNS can take the
-  browser elsewhere. `origin = "*"` includes addresses on your private
-  network.
-- **`file = true` trusts Rex.app's file handling.** Prexy checks the form
-  of the `file:` URL, not which file it names or what opens it.
-- **A local forward is open to your whole Mac.** Every local user and
-  process can connect to a `local_forwards` port while Prexy runs.
-- **Localhost URLs can't reach your Mac's own services.** A loopback URL
-  is only ever rewritten to a forward of the requesting upstream, or
-  refused.
+| What passes through | What happened in testing |
+| --- | --- |
+| Clipboard writes (OSC 52) and notifications (OSC 9/777) | A remote program changed the Mac clipboard. No notification appeared. |
+| Link and selection events (`url_clicked`, `selection_copied`) | The effect of forged clicks wasn't tested. Check the app's **Links That Open Apps** setting. |
+| Server key bindings (`client.keymap`) | Bindings can name client actions. Rex.app used the Mac's keymap and didn't run remote bindings. |
+| Prompts (`client_prompt_requested`) | Rex.app answered without showing a dialog. If a client does show one, the answer goes back to the server. |
+| Host lists (`hosts.list`, `hosts_changed`) | Rex.app read hosts from its home server. Treat entries supplied by a remote server as untrusted. |
 
 ## Known gaps
 
-- **Direct connections bypass Prexy.** Its policy applies only to clients
-  connected through a Prexy listener. Processes on the server that can
-  access Rex can still use its socket. See
-  [Using Prexy for untrusted servers](#using-prexy-for-untrusted-servers).
-- **No typing guard.** An allowed `session.select` can switch your view while
-  you're typing. Prexy only sees input sent to proxied servers, so a guard
-  would be partial.
-- **A server can list a session that isn't its own.** Prexy takes a
-  server's session list as its word and does not ask the other servers. A
-  server with `session.select` that learns the ID of a session on another
-  server, proxied or not, can list it and ask to select it, and Prexy
-  allows the request. The same holds for sessions on your Mac's local
-  server. Prexy assumes the session ID is hard to discover without access
-  to the other server. Whether Rex.app constrains selection to the
-  requesting connection in this case is unverified. Asking only the
-  requesting server lets selection work while other servers are offline.
-- **An `ssh`, `sbx` or `docker` upstream names its own socket.** Prexy asks
-  the `rex` on the server's machine for the socket and puts the answer
-  into the command it runs for each connection. It accepts only an
-  absolute path of letters, digits and `. _ + @ - /`, so the answer can't
-  add an option, a second command or a `socat` address. Within that, the
-  server chooses which socket on its own machine Prexy connects to. Set
-  `socket` to choose it yourself.
-- **An `ssh` upstream keeps one SSH connection open.** Prexy shares a
-  connection per SSH host, with its control socket in `~/.prexy/ssh` (mode
-  `0700`). It stays for 10 minutes after its last use, also after Prexy
-  stops. Any process running as you can run commands on the SSH host over it
-  without logging in again, as it can with your key or agent.
-- **TCP listeners accept every local user and process.** Prexy warns about
-  each one at startup. A browser that sends neither `Origin` nor a
-  `Sec-Fetch-*` header can still load `/llms.txt` or `/api/help` from a TCP
-  listener; it gets inert text or JSON. A local program can also use up the
-  log budget for HTTP refusals, and so hide the line that says why Rex.app
-  was refused. Unix-socket listeners have none of these problems.
-- **Forwarder processes are capped per upstream, not in total.** Each
-  upstream with `ssh-agent` or `local_forwards` can make Prexy run its
-  share of `rex` processes, and for an `ssh`, `sbx`, `docker` or `command`
-  upstream as many of its command. The total grows with the number of such
-  upstreams you configure. An upstream with more sessions than the cap
-  gets agent forwarding in only some of them.
-- **An `ssh-agent` server decides which of its connections is a tunnel's
-  client.** Client IDs come from the server's welcome, and Prexy records a
-  tunnel's clients by ID, because a client that resumes after a short drop
-  is a new connection with the old ID. A server with `ssh-agent` can
-  therefore welcome a second connection, such as Rex.app's, under the ID of
-  the forwarder's, and that connection is then sent the tunnel's
-  `connection_requested`. The request names no local target, so what the
-  receiver does with it depends on what it knows about that block; Rex.app
-  did not create the tunnel. Servers without `ssh-agent` can't do this.
-  Blocks created by other means than `session.new_block`, or too long ago
-  for Prexy to remember, are not known to Prexy as "not an agent tunnel".
-- **A server can make Prexy query it.** Permitted `session.select`
-  requests use lookups on the server, as do otherwise allowed
-  `client.url.open` requests with session or block metadata. Each lookup
-  can start a few processes for an `ssh`, `sbx`, `docker` or `command`
-  upstream, up to the per-upstream decision budget. A server that stalls
-  can also hold each of its own decisions until the time limit.
-- **Log lines can be left out.** A server that floods Prexy with refused
-  requests gets a burst of lines and then a slow trickle. The lines left
-  out are counted, not shown. Allowed actions, SSH agent forwarders and
-  HTTP refusals each have their own budget, so a flood of refusals can't
-  hide them.
-- **Only API revision 31 was checked.** Upgrading Rex.app or the servers
-  keeps working while they still speak revision 31. `rex version` prints
-  the revisions a build supports.
+**Session ownership.** Prexy checks session, window and block IDs with
+the requesting server alone. If that server learns a session ID from
+another server, including your Mac, it can list that ID as its own
+and pass the `session.select` check. We haven't verified whether Rex.app
+would switch sessions in that case.
+
+**Tunnel ownership.** Rex uses client IDs across reconnects. A server
+with `ssh-agent` can give another connection the forwarder's ID, so
+that connection may receive a tunnel request. The request contains no
+local target. What happens depends on what the client knows about the
+tunnel. Prexy can detect conflicting block IDs only for blocks it saw
+created via `session.new_block` and still remembers.
+
+**Remote sockets and SSH.** Unless you set `socket`, the remote `rex`
+chooses the socket path for `ssh`, `sbx` and `docker` upstreams. Prexy
+restricts the path syntax, but the server chooses the destination on its
+machine. SSH connections can remain open for 10 minutes after their
+last use, even after Prexy stops. Other processes running as you can
+reuse them through `~/.prexy/ssh`.
+
+**TCP listeners.** Prexy requires a loopback `Host` header and rejects
+requests carrying `Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Mode`,
+`Sec-Fetch-Dest` or `Sec-Fetch-User`. These checks don't authenticate local programs.
+A browser that omits those headers can still read the help pages,
+which Prexy serves as plain text or JSON.
+
+**Resources and logs.** A server can trigger lookups and, for some
+upstream types, start local helper processes. Many [limits](limits.md)
+apply per upstream, so the total grows with your configuration. Some
+sessions may have to wait for an agent forwarder. Prexy rate-limits
+logs and reports how many lines it skipped. A missing log entry
+doesn't prove a request never happened.
+
+## Try it yourself
+
+For the first two examples, use a **remote Rex server you trust**. Follow the
+[setup precautions](#using-prexy-for-untrusted-servers), connect Rex.app
+directly to that server and turn on Remote Control. To compare,
+disconnect and reconnect through [Prexy](../README.md#quick-start).
+Restore your Remote Control setting when you're done.
+
+### Sending keystrokes to your Mac
+
+In a **local Rex.app terminal**, run `uname -s` to check that you're on
+the Mac (`Darwin`), then run `cat` and leave it waiting for input.
+
+On the **remote Rex server**, find your Mac's client ID with
+`rex client ls --short=false`. Substitute it below, then switch back
+to the local terminal within five seconds.
+
+```sh
+APP='APP_CLIENT_ID'
+sleep 5 && for key in h e l l o; do rex -C "$APP" do pane.send_key key="$key"; done
+```
+
+On a direct connection, look for `hello`. Rex.app sends each key to the
+focused terminal. The server doesn't need the local session ID. Press
+Control-C to stop `cat`.
+
+Through Prexy, repeat with the new client ID. Prexy refuses each key
+and nothing appears.
+
+### Changing the startup command
+
+**Note your original Startup Command in Rex.app Settings first.** The
+setting can outlast the connection. With only your Mac connected, run
+this on the **remote Rex server**.
+
+```sh
+rex do client.setting.terminal.shell.command value=/bin/bash
+```
+
+Open a **new local terminal** in Rex.app and run `ps -p $$ -o comm=`.
+You should see `bash` even if you normally use `zsh`. Restore the original
+setting. Through Prexy, the same request is refused and the setting
+stays unchanged.
+
+### Testing a reverse forward
+
+Connect to the remote Rex server [through Prexy](../README.md#quick-start).
+This example uses port 47321 on the server and 47322 on your Mac.
+Check that both are free, then start a listener **on your Mac**.
+
+```sh
+nc -l 127.0.0.1 47322
+```
+
+In a second terminal **on your Mac**, run `rex hosts`. Replace
+`HOST_LABEL` below with the label of the host that connects through
+Prexy. Leave both commands running.
+
+```sh
+rex -S 'HOST_LABEL' forward new -R 127.0.0.1:47321:127.0.0.1:47322
+```
+
+On the **remote Rex server**, send a message to the forwarded port.
+
+```sh
+printf 'hello\n' | socat -T 2 - TCP:127.0.0.1:47321
+```
+
+The listener should receive nothing. Look for a `dropped event` line
+containing `connection_requested` in `~/Library/Logs/prexy.log` on your
+Mac. Stop both local commands with Control-C.
+
+### Writing to your clipboard
+
+**Save your clipboard contents first.** In a remote Rex.app terminal
+connected through Prexy, type the following command. Before pressing
+Return, copy the word `before` on your Mac.
+
+```sh
+printf '\033]52;c;aGVsbG8=\007'
+```
+
+Press Return, then paste into a blank TextEdit document. If you see
+`hello`, the clipboard write went through. This can happen even with
+no permissions.
+
+[Report a vulnerability](../SECURITY.md)
